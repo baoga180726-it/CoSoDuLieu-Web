@@ -1,0 +1,12 @@
+{
+  "name": "itlab-web",
+  "version": "1.0.0",
+  "description": "Phần Mềm Quản Lý Lịch Thực Hành Phòng Máy - Phiên bản Web",
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  }
+}
