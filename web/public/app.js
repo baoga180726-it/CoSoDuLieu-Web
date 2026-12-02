@@ -2441,7 +2441,14 @@
       localStorage.removeItem(SESSION_KEY);
       state.session = null;
     }
-    render();
+    try {
+      render();
+    } catch (err) {
+      console.error('Render error, resetting session:', err);
+      localStorage.removeItem(SESSION_KEY);
+      state.session = null;
+      renderLogin();
+    }
   }
 
   init();
