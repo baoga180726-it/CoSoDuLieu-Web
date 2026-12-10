@@ -103,6 +103,144 @@ async function run() {
     assert.equal(stats.status, 200);
     assert.equal(stats.json.stats.tkPhong.length, 6);
 
+    // Date validation: SQL Trigger blocks NgayBatDau > NgayKetThuc (dd/mm/yyyy)
+    const badReg = await req('/api/ban-dang-ky', {
+      method: 'POST',
+      body: JSON.stringify({
+        nam_hoc: '2025-2026',
+        hoc_ky: '2',
+        giao_vien: 'Nguyễn Minh Anh',
+        ten_lop: 'CNTT-K40A',
+        ten_mon_hoc: 'Thiết kế web',
+        thu_trong_tuan: 'Thứ 3',
+        tiet_bat_dau: 1,
+        tiet_ket_thuc: 3,
+        ngay_bat_dau: '15/12/2026',
+        ngay_ket_thuc: '01/12/2026',
+        tong_so_buoi: 3
+      })
+    });
+    assert.equal(badReg.status, 400);
+    assert.ok(badReg.json.error.includes('Ngày bắt đầu không được lớn hơn ngày kết thúc'));
+
+    // Conflict check detects capacity violation and returns conflictFields
+    const badChk = await req('/api/xep-lich/check', {
+      method: 'POST',
+      body: JSON.stringify({
+        ma_dang_ky: 'BDK003',
+        ma_phong: 'PH01',
+        ngay_bat_dau: '07/01/2026',
+        ngay_ket_thuc: '18/03/2026',
+        tiet_bat_dau: 4,
+        tiet_ket_thuc: 6
+      })
+    });
+    assert.equal(badChk.status, 200);
+    assert.equal(badChk.json.valid, false);
+    assert.ok(badChk.json.message.includes('Sức chứa phòng'));
+    assert.ok(badChk.json.conflictFields.includes('ten_lop'));
+
+    // Full revision/resubmit/reject workflow test on temporary BDK
+    const wfCreate = await req('/api/ban-dang-ky', {
+      method: 'POST',
+      body: JSON.stringify({
+        nam_hoc: '2025-2026',
+        hoc_ky: '2',
+        giao_vien: 'Nguyễn Minh Anh',
+        ten_lop: 'HTTT-K41',
+        ten_mon_hoc: 'Cơ sở dữ liệu',
+        thu_trong_tuan: 'Thứ 3',
+        tiet_bat_dau: 1,
+        tiet_ket_thuc: 3,
+        ngay_bat_dau: '02/06/2026',
+        ngay_ket_thuc: '16/06/2026',
+        tong_so_buoi: 3
+      })
+    });
+    assert.equal(wfCreate.status, 201);
+    const wfMa = wfCreate.json.ma_dang_ky;
+
+    // 1) Employee cannot request reject before requesting revision
+    const earlyReject = await req(`/api/ban-dang-ky/${wfMa}/request-reject`, { method: 'POST', body: '{}' });
+    assert.equal(earlyReject.status, 400);
+
+    // 2) Employee requests revision -> GV gets CHO_GV_SUA + notification
+    const reqRev = await req(`/api/ban-dang-ky/${wfMa}/request-revision`, {
+      method: 'POST',
+      body: JSON.stringify({
+        truong_loi: ['ten_lop', 'ngay_bat_dau'],
+        noi_dung_yeu_cau_sua: 'Phòng không đủ sức chứa 42 SV.'
+      })
+    });
+    assert.equal(reqRev.status, 200);
+    const revRow = reqRev.json.data.banDangKy.find(r => r.ma_dang_ky === wfMa);
+    assert.equal(revRow.trang_thai_xu_ly, 'CHO_GV_SUA');
+    assert.deepEqual(revRow.truong_loi, ['ten_lop', 'ngay_bat_dau']);
+    assert.ok(reqRev.json.data.notifications.some(n => n.targetId === wfMa && n.roles?.includes('GiaoVien')));
+
+    // 3) Teacher revises & resubmits -> resets back to DA_SUA_GUI_LAI so employee can send revision again
+    const gvResubmit = await req(`/api/ban-dang-ky/${wfMa}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        ten_lop: 'CNTT-K40A',
+        ten_mon_hoc: 'Cơ sở dữ liệu',
+        ngay_bat_dau: '02/06/2026',
+        ngay_ket_thuc: '16/06/2026',
+        thu_trong_tuan: 'Thứ 3',
+        tong_so_buoi: 3,
+        tiet_bat_dau: 1,
+        tiet_ket_thuc: 3
+      })
+    });
+    assert.equal(gvResubmit.status, 200);
+    const resubRow = gvResubmit.json.data.banDangKy.find(r => r.ma_dang_ky === wfMa);
+    assert.equal(resubRow.trang_thai_xu_ly, 'DA_SUA_GUI_LAI');
+    assert.deepEqual(resubRow.truong_loi, []);
+
+    // 4) Employee requests revision again, then escalates to Admin reject request
+    const reqRev2 = await req(`/api/ban-dang-ky/${wfMa}/request-revision`, {
+      method: 'POST',
+      body: JSON.stringify({ truong_loi: ['tiet_bat_dau'], noi_dung_yeu_cau_sua: 'Trùng tiết buổi 2.' })
+    });
+    assert.equal(reqRev2.status, 200);
+
+    const reqRej = await req(`/api/ban-dang-ky/${wfMa}/request-reject`, {
+      method: 'POST',
+      body: JSON.stringify({ noi_dung_yeu_cau_sua: 'Quá hạn GV chưa sửa.' })
+    });
+    assert.equal(reqRej.status, 200);
+    const rejRow = reqRej.json.data.banDangKy.find(r => r.ma_dang_ky === wfMa);
+    assert.equal(rejRow.trang_thai_xu_ly, 'CHO_ADMIN_TU_CHOI');
+    assert.ok(reqRej.json.data.notifications.some(n => n.targetId === wfMa && n.roles?.includes('TruongTrungTam')));
+
+    // 5) Admin rejects and cleans up test record
+    const adminReject = await req(`/api/ban-dang-ky/${wfMa}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ ly_do_tu_choi: 'Quá hạn GV chưa sửa.' })
+    });
+    assert.equal(adminReject.status, 200);
+    const wfDel = await req(`/api/ban-dang-ky/${wfMa}`, { method: 'DELETE' });
+    assert.equal(wfDel.status, 200);
+
+    // 6) Suggest rooms (sp_TimPhongPhuHopChoDangKy) & tkBoMon
+    const suggest = await req('/api/xep-lich/suggest-rooms?maDangKy=BDK003&ngay=07/01/2026');
+    assert.equal(suggest.status, 200);
+    assert.ok(Array.isArray(suggest.json.rooms) && suggest.json.rooms.length > 0);
+    assert.ok(Array.isArray(stats.json.stats.tkBoMon) && stats.json.stats.tkBoMon.length === 5);
+
+    // 7) Verify & execute ALL 40 SQL & T-SQL catalog items against SQL Server
+    const cat = await req('/api/sql-catalog');
+    assert.equal(cat.status, 200);
+    assert.equal(cat.json.items.length, 40);
+    for (const item of cat.json.items) {
+      const r = await req('/api/sql-catalog/run', {
+        method: 'POST',
+        body: JSON.stringify({ id: item.id })
+      });
+      assert.equal(r.status, 200, `Failed SQL catalog item ${item.id}: ${r.text}`);
+      assert.ok(Array.isArray(r.json.tables));
+    }
+
     console.log('ALL_SQLSERVER_TESTS_PASSED');
   } finally {
     child.kill();

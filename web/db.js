@@ -85,7 +85,10 @@ function ensureDb() {
       trang_thai TEXT NOT NULL,
       ngay_dang_ky TEXT NOT NULL,
       ngay_duyet TEXT NOT NULL DEFAULT '',
-      ly_do_tu_choi TEXT NOT NULL DEFAULT ''
+      ly_do_tu_choi TEXT NOT NULL DEFAULT '',
+      trang_thai_xu_ly TEXT NOT NULL DEFAULT 'MOI',
+      truong_loi TEXT NOT NULL DEFAULT '',
+      noi_dung_yeu_cau_sua TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS lich_phong_thuc_hanh (
@@ -132,6 +135,16 @@ function ensureDb() {
   }
   if (!cols.includes('ghi_chu_admin')) {
     db.exec("ALTER TABLE yeu_cau_quen_mk ADD COLUMN ghi_chu_admin TEXT NOT NULL DEFAULT ''");
+  }
+  const bdkCols = db.prepare('PRAGMA table_info(ban_dang_ky)').all().map(c => c.name);
+  if (!bdkCols.includes('trang_thai_xu_ly')) {
+    db.exec("ALTER TABLE ban_dang_ky ADD COLUMN trang_thai_xu_ly TEXT NOT NULL DEFAULT 'MOI'");
+  }
+  if (!bdkCols.includes('truong_loi')) {
+    db.exec("ALTER TABLE ban_dang_ky ADD COLUMN truong_loi TEXT NOT NULL DEFAULT ''");
+  }
+  if (!bdkCols.includes('noi_dung_yeu_cau_sua')) {
+    db.exec("ALTER TABLE ban_dang_ky ADD COLUMN noi_dung_yeu_cau_sua TEXT NOT NULL DEFAULT ''");
   }
 
   const count = db.prepare('SELECT COUNT(*) AS c FROM tai_khoan').get().c;

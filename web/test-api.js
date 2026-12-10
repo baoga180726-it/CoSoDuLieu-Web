@@ -100,6 +100,41 @@ async function run() {
     const delCancelled = await req('/api/ban-dang-ky/BDK005', { method: 'DELETE' });
     assert.equal(delCancelled.status, 200);
 
+    // 6. Workflow test (request-revision -> GV resubmit -> request-revision -> request-reject -> admin reject)
+    const wfRev = await req('/api/ban-dang-ky/BDK003/request-revision', {
+      method: 'POST',
+      body: JSON.stringify({ truong_loi: ['ngay_bat_dau'], noi_dung_yeu_cau_sua: 'Đổi ngày thử' })
+    });
+    assert.equal(wfRev.status, 200);
+    assert.equal(wfRev.json.data.banDangKy.find(r => r.ma_dang_ky === 'BDK003').trang_thai_xu_ly, 'CHO_GV_SUA');
+
+    const wfResub = await req('/api/ban-dang-ky/BDK003', {
+      method: 'PUT',
+      body: JSON.stringify({
+        ten_lop: 'HTTT-K41',
+        ten_mon_hoc: 'Cơ sở dữ liệu',
+        ngay_bat_dau: '07/01/2026',
+        ngay_ket_thuc: '18/03/2026',
+        thu_trong_tuan: 'Thứ 4',
+        tong_so_buoi: 10,
+        tiet_bat_dau: 4,
+        tiet_ket_thuc: 6
+      })
+    });
+    assert.equal(wfResub.status, 200);
+    assert.equal(wfResub.json.data.banDangKy.find(r => r.ma_dang_ky === 'BDK003').trang_thai_xu_ly, 'DA_SUA_GUI_LAI');
+
+    await req('/api/ban-dang-ky/BDK003/request-revision', {
+      method: 'POST',
+      body: JSON.stringify({ truong_loi: ['tiet_bat_dau'], noi_dung_yeu_cau_sua: 'Trùng tiết' })
+    });
+    const wfEsc = await req('/api/ban-dang-ky/BDK003/request-reject', {
+      method: 'POST',
+      body: JSON.stringify({ noi_dung_yeu_cau_sua: 'Chờ admin từ chối' })
+    });
+    assert.equal(wfEsc.status, 200);
+    assert.equal(wfEsc.json.data.banDangKy.find(r => r.ma_dang_ky === 'BDK003').trang_thai_xu_ly, 'CHO_ADMIN_TU_CHOI');
+
     console.log('ALL_UPDATED_API_TESTS_PASSED');
   } finally {
     child.kill();

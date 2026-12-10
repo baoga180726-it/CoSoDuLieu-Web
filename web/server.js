@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
 const { createSqliteStore } = require('./db-sqlite');
+const { SQL_CATALOG } = require('./sql-catalog');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
@@ -162,6 +163,11 @@ async function handleApi(req, res, pathname, searchParams) {
       await store.deletePhong(decodeURIComponent(pathname.split('/').pop()));
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
+    if (pathname.match(/^\/api\/phong-thuc-hanh\/[^/]+\/maintenance-transfer$/) && method === 'POST') {
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      const message = await store.maintenanceTransferRoom(id, await readJsonBody(req));
+      return sendJson(res, 200, { ok: true, message, data: await store.getAllSnapshot() });
+    }
 
     // --- BẢN ĐĂNG KÝ ---
     if (pathname === '/api/ban-dang-ky' && method === 'POST') {
@@ -182,8 +188,25 @@ async function handleApi(req, res, pathname, searchParams) {
       await store.actionBanDangKy(decodeURIComponent(parts[3]), parts[4], b.ly_do_tu_choi);
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
+    if (pathname.match(/^\/api\/ban-dang-ky\/[^/]+\/request-revision$/) && method === 'POST') {
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      await store.requestRevisionBanDangKy(id, await readJsonBody(req));
+      return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
+    }
+    if (pathname.match(/^\/api\/ban-dang-ky\/[^/]+\/request-reject$/) && method === 'POST') {
+      const id = decodeURIComponent(pathname.split('/')[3]);
+      await store.requestRejectBanDangKy(id, await readJsonBody(req));
+      return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
+    }
 
     // --- XẾP LỊCH CHI TIẾT ---
+    if (pathname === '/api/xep-lich/suggest-rooms' && method === 'GET') {
+      const result = await store.suggestRoomsForRegistration({
+        maDangKy: searchParams.get('maDangKy') || '',
+        ngay: searchParams.get('ngay') || ''
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
     if (pathname === '/api/xep-lich/check' && method === 'POST') {
       const resCheck = await store.checkScheduleConflicts(await readJsonBody(req));
       return sendJson(res, 200, { ok: true, ...resCheck });
@@ -194,6 +217,10 @@ async function handleApi(req, res, pathname, searchParams) {
     }
 
     // --- LỊCH PHÒNG ---
+    if (pathname === '/api/lich-phong/confirm-day' && method === 'POST') {
+      const result = await store.confirmDaySessions(await readJsonBody(req));
+      return sendJson(res, 200, { ok: true, ...result, data: await store.getAllSnapshot() });
+    }
     if (pathname.match(/^\/api\/lich-phong\/[^/]+\/status$/) && method === 'PUT') {
       await store.updateLichStatus(decodeURIComponent(pathname.split('/')[3]), await readJsonBody(req));
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
@@ -308,7 +335,9 @@ async function handleApi(req, res, pathname, searchParams) {
       const stats = await store.computeStats({
         maPhong: searchParams.get('maPhong') || '',
         ngayTu: searchParams.get('ngayTu') || '',
-        ngayDen: searchParams.get('ngayDen') || ''
+        ngayDen: searchParams.get('ngayDen') || '',
+        namHoc: searchParams.get('namHoc') || '',
+        hocKy: searchParams.get('hocKy') || ''
       });
       return sendJson(res, 200, { ok: true, stats });
     }
@@ -317,7 +346,9 @@ async function handleApi(req, res, pathname, searchParams) {
       const stats = await store.computeStats({
         maPhong: searchParams.get('maPhong') || '',
         ngayTu: searchParams.get('ngayTu') || '',
-        ngayDen: searchParams.get('ngayDen') || ''
+        ngayDen: searchParams.get('ngayDen') || '',
+        namHoc: searchParams.get('namHoc') || '',
+        hocKy: searchParams.get('hocKy') || ''
       });
       const lines = [
         'BÁO CÁO THỐNG KÊ SỬ DỤNG PHÒNG THỰC HÀNH - ITLAB',
@@ -332,7 +363,11 @@ async function handleApi(req, res, pathname, searchParams) {
         '',
         '3. SỐ BUỔI PHỤ TRÁCH NHÂN VIÊN',
         'Mã NV,Họ tên,Tổng buổi phụ trách,Đã hoàn thành,Chưa diễn ra',
-        ...stats.tkNhanVien.map(r => [r.ma_nhan_vien, r.ho_ten, r.tong_buoi_phu_trach, r.da_hoan_thanh, r.chua_dien_ra].map(v => `"${String(v).replaceAll('"', '""')}"`).join(','))
+        ...stats.tkNhanVien.map(r => [r.ma_nhan_vien, r.ho_ten, r.tong_buoi_phu_trach, r.da_hoan_thanh, r.chua_dien_ra].map(v => `"${String(v).replaceAll('"', '""')}"`).join(',')),
+        '',
+        '4. TỔNG HỢP THEO BỘ MÔN (sp_BaoCaoTongHopHocKy)',
+        'Mã BM,Tên bộ môn,Số đơn,Tổng buổi hoàn thành,Tổng tiết',
+        ...(stats.tkBoMon || []).map(r => [r.ma_bo_mon, r.ten_bo_mon, r.so_don, r.tong_buoi, r.tong_tiet].map(v => `"${String(v).replaceAll('"', '""')}"`).join(','))
       ];
       const csv = '\uFEFF' + lines.join('\r\n');
       res.writeHead(200, {
@@ -342,9 +377,19 @@ async function handleApi(req, res, pathname, searchParams) {
       return res.end(csv);
     }
 
+    // --- TRUNG TÂM DEMO 40 CÂU SQL / T-SQL ---
+    if (pathname === '/api/sql-catalog' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, engine: store.engine, items: SQL_CATALOG });
+    }
+    if (pathname === '/api/sql-catalog/run' && method === 'POST') {
+      const { id } = await readJsonBody(req);
+      const result = await store.runSqlCatalogItem(id);
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
     return sendError(res, 404, 'API endpoint không tồn tại.');
   } catch (err) {
-    const code = err.statusCode || (err.message?.includes('Không tìm thấy') ? 404 : (err.message?.includes('Chỉ được') || err.message?.includes('Vui lòng') ? 400 : 500));
+    const code = err.statusCode || (err.message?.includes('Không tìm thấy') ? 404 : (err.message?.includes('Chỉ') || err.message?.includes('Vui lòng') ? 400 : 500));
     return sendError(res, code, err.message || 'Lỗi xử lý máy chủ.');
   }
 }

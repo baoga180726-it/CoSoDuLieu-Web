@@ -85,14 +85,19 @@ button, input, select, textarea {
 
 .login-brand h1 {
   margin: 0;
-  font-size: 30px;
-  letter-spacing: 0.5px;
+  font-size: 22px;
+  line-height: 1.3;
+  max-width: 320px;
+  letter-spacing: 0.2px;
 }
 
 .login-brand p {
   margin: 0;
-  color: rgba(255, 255, 255, 0.85);
-  max-width: 280px;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  color: rgba(255, 255, 255, 0.88);
+  max-width: 300px;
 }
 
 .login-badges {
@@ -401,6 +406,8 @@ button, input, select, textarea {
 
 .notif-item.warning { border-left-color: var(--amber-600); background: #fffbeb; }
 .notif-item.danger { border-left-color: var(--rose-600); background: #fff1f2; }
+.notif-item.clickable { cursor: pointer; transition: transform 0.1s, filter 0.12s; }
+.notif-item.clickable:hover { filter: brightness(0.96); transform: translateX(2px); }
 
 .page-content {
   padding: 20px 24px 32px;
@@ -531,9 +538,98 @@ button, input, select, textarea {
 .btn-cyan { background: var(--cyan-500); color: var(--navy-950); }
 .btn-success { background: var(--emerald-600); color: var(--white); }
 .btn-warning { background: #f59e0b; color: var(--navy-950); }
+.btn-orange { background: #ea580c; color: var(--white); }
 .btn-danger { background: var(--rose-600); color: var(--white); }
 .btn-ghost { background: var(--white); color: var(--slate-800); border-color: var(--slate-300); }
 .btn-sm { padding: 6px 10px; font-size: 12.5px; }
+
+.btn:disabled {
+  background: #cbd5e1 !important;
+  color: #64748b !important;
+  border-color: #cbd5e1 !important;
+  cursor: not-allowed;
+  filter: none;
+  transform: none;
+  box-shadow: none;
+  opacity: 0.88;
+}
+
+.field-error-mark label {
+  color: var(--rose-600);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.field-error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--rose-600);
+  color: var(--white);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.field-error-mark .input,
+.field-error-mark .select,
+.field-error-mark .textarea {
+  border: 2px solid var(--rose-600);
+  background: #fff1f2;
+}
+
+.suggest-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.suggest-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.suggest-chip {
+  border: 1px solid #38bdf8;
+  background: var(--white);
+  color: var(--navy-900);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.suggest-chip:hover,
+.suggest-chip.active {
+  background: var(--blue-500);
+  color: var(--white);
+  border-color: var(--blue-500);
+}
+
+.sql-code-box {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
 
 /* --- TABLES --- */
 .table-wrap {
@@ -732,6 +828,46 @@ table.data-table tbody tr.selected {
   max-width: 860px;
   width: 100%;
   margin: 0 auto;
+}
+
+.date-picker-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.date-picker-wrap .input {
+  padding-right: 36px;
+}
+
+.date-cal-btn {
+  position: absolute;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  color: var(--slate-600);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.date-cal-btn:hover {
+  background: var(--slate-100);
+  color: var(--blue-500);
+}
+
+.date-native-hidden {
+  position: absolute;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .modal-backdrop {

@@ -1,4 +1,5 @@
 const { ensureDb } = require('./db');
+const { SQL_CATALOG } = require('./sql-catalog');
 
 function pad2(n) { return String(n).padStart(2, '0'); }
 function formatDateVN(date) { return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${date.getFullYear()}`; }
@@ -77,19 +78,68 @@ function createSqliteStore() {
   }
 
   function getNotifications() {
-    const pendingCount = db.prepare("SELECT COUNT(*) AS c FROM ban_dang_ky WHERE trang_thai LIKE 'Chờ duyệt%'").get().c;
+    const pendingRegs = db.prepare("SELECT * FROM ban_dang_ky WHERE trang_thai LIKE 'Chờ duyệt%' ORDER BY ma_dang_ky DESC").all();
+    const pendingCount = pendingRegs.length;
     const resetCount = db.prepare("SELECT COUNT(*) AS c FROM yeu_cau_quen_mk WHERE trang_thai = 'Chờ xử lý'").get().c;
     const maintenanceRooms = db.prepare("SELECT ma_phong, ten_phong FROM phong_thuc_hanh WHERE trang_thai LIKE 'Bảo trì%'").all();
     const upcomingCount = db.prepare("SELECT COUNT(*) AS c FROM lich_phong_thuc_hanh WHERE trang_thai LIKE 'Chưa diễn ra%'").get().c;
     const items = [];
-    if (resetCount > 0) items.push({ type: 'warning', text: `Có ${resetCount} yêu cầu cấp lại mật khẩu đang chờ Trưởng trung tâm xử lý (xem mục Quản Lý Tài Khoản).` });
-    if (pendingCount > 0) items.push({ type: 'warning', text: `Có ${pendingCount} bản đăng ký đang chờ Trưởng trung tâm duyệt.` });
+    for (const r of pendingRegs) {
+      if (r.trang_thai_xu_ly === 'CHO_GV_SUA') {
+        items.push({
+          type: 'danger',
+          roles: ['GiaoVien'],
+          giaoVien: r.giao_vien,
+          targetMenu: 'ban-dang-ky',
+          targetId: r.ma_dang_ky,
+          text: `[Cần sửa đổi] Đơn ${r.ma_dang_ky} (${r.ten_mon_hoc} - ${r.ten_lop}): ${r.noi_dung_yeu_cau_sua || 'Vui lòng kiểm tra và chỉnh sửa thông tin đăng ký.'}`
+        });
+      } else if (r.trang_thai_xu_ly === 'DA_SUA_GUI_LAI') {
+        items.push({
+          type: 'info',
+          roles: ['NhanVien'],
+          targetMenu: 'xep-lich',
+          targetId: r.ma_dang_ky,
+          text: `Giáo viên ${r.giao_vien} đã sửa và gửi lại đơn ${r.ma_dang_ky} để kiểm tra xung đột.`
+        });
+      } else if (r.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI') {
+        items.push({
+          type: 'danger',
+          roles: ['TruongTrungTam'],
+          targetMenu: 'duyet-lich',
+          targetId: r.ma_dang_ky,
+          text: `Nhân viên đề nghị từ chối đơn ${r.ma_dang_ky} (${r.giao_vien}): ${r.noi_dung_yeu_cau_sua || 'Đơn vi phạm chưa được khắc phục.'}`
+        });
+      }
+    }
+    if (resetCount > 0) items.push({ type: 'warning', roles: ['TruongTrungTam'], targetMenu: 'ql-tai-khoan', text: `Có ${resetCount} yêu cầu cấp lại mật khẩu đang chờ Trưởng trung tâm xử lý (xem mục Quản Lý Tài Khoản).` });
+    if (pendingCount > 0) items.push({ type: 'warning', roles: ['TruongTrungTam', 'NhanVien'], text: `Có ${pendingCount} bản đăng ký đang chờ xử lý / duyệt.` });
     for (const r of maintenanceRooms) items.push({ type: 'danger', text: `${r.ten_phong} (${r.ma_phong}) đang ở trạng thái bảo trì.` });
     items.push({ type: 'info', text: `Hiện có ${upcomingCount} buổi thực hành sắp diễn ra trong lịch.` });
     return items;
   }
 
   function getAllSnapshot() {
+    const regMeta = new Map();
+    const banDangKy = db.prepare(`
+      SELECT b.*,
+             COALESCE((SELECT SUM(l.tong_thoi_gian) FROM lich_phong_thuc_hanh l WHERE l.ma_dang_ky = b.ma_dang_ky AND l.trang_thai LIKE 'Chưa diễn ra%'), 0) AS so_tiet_con_lai
+      FROM ban_dang_ky b
+      ORDER BY b.ma_dang_ky DESC
+    `).all().map(r => {
+      regMeta.set(r.ma_dang_ky, { nam_hoc: r.nam_hoc, hoc_ky: r.hoc_ky });
+      return {
+        ...r,
+        so_tiet_con_lai: r.so_tiet_con_lai || 0,
+        trang_thai_xu_ly: r.trang_thai_xu_ly || 'MOI',
+        truong_loi: r.truong_loi ? String(r.truong_loi).split(',').map(s => s.trim()).filter(Boolean) : [],
+        noi_dung_yeu_cau_sua: r.noi_dung_yeu_cau_sua || ''
+      };
+    });
+    const lichPhong = db.prepare('SELECT * FROM lich_phong_thuc_hanh ORDER BY ma_lich_phong DESC').all().map(l => {
+      const m = regMeta.get(l.ma_dang_ky) || {};
+      return { ...l, nam_hoc: m.nam_hoc || '2025-2026', hoc_ky: m.hoc_ky || '1' };
+    });
     return {
       boMon: db.prepare('SELECT * FROM bo_mon ORDER BY ma_bo_mon').all(),
       monHoc: db.prepare('SELECT * FROM mon_hoc ORDER BY ma_mon_hoc').all(),
@@ -102,8 +152,8 @@ function createSqliteStore() {
       `).all(),
       nhanVien: db.prepare('SELECT * FROM nhan_vien ORDER BY ma_nhan_vien').all(),
       taiKhoan: db.prepare('SELECT ma_tai_khoan, ten_dang_nhap, vai_tro, ma_nhan_vien, ma_giao_vien, ngay_tao, trang_thai FROM tai_khoan ORDER BY ma_tai_khoan').all(),
-      banDangKy: db.prepare('SELECT * FROM ban_dang_ky ORDER BY ma_dang_ky DESC').all(),
-      lichPhong: db.prepare('SELECT * FROM lich_phong_thuc_hanh ORDER BY ma_lich_phong DESC').all(),
+      banDangKy,
+      lichPhong,
       lichSu: db.prepare('SELECT * FROM lich_su_thay_doi ORDER BY ma_lich_su DESC').all(),
       yeuCauQuenMK: db.prepare('SELECT * FROM yeu_cau_quen_mk ORDER BY id DESC').all(),
       notifications: getNotifications()
@@ -214,6 +264,55 @@ function createSqliteStore() {
         .run(b.ten_phong, b.vi_tri, Number(b.suc_chua || 40), b.trang_thai, id);
     },
     async deletePhong(id) { db.prepare('DELETE FROM phong_thuc_hanh WHERE ma_phong = ?').run(id); },
+    async maintenanceTransferRoom(id, b = {}) {
+      const target = String(b.ma_phong_thay_the || '').trim();
+      const dtStart = parseDateFlexible(b.tu_ngay) || new Date();
+      if (!target) throw new Error('Vui lòng chọn phòng thay thế.');
+      if (target === id) throw new Error('Phòng thay thế phải khác phòng đang bảo trì.');
+      const tRoom = db.prepare('SELECT * FROM phong_thuc_hanh WHERE ma_phong = ?').get(target);
+      if (!tRoom) throw new Error('Không tìm thấy phòng thay thế.');
+      if (!tRoom.trang_thai.startsWith('Sẵn sàng')) throw new Error(`Phòng thay thế ${target} cũng đang bảo trì, không thể chuyển lịch sang.`);
+      const upcoming = db.prepare("SELECT * FROM lich_phong_thuc_hanh WHERE ma_phong = ? AND trang_thai LIKE 'Chưa diễn ra%'").all(id)
+        .filter(s => { const d = parseDateFlexible(s.ngay); return d && d.getTime() >= new Date(dtStart.getFullYear(), dtStart.getMonth(), dtStart.getDate()).getTime(); });
+      for (const s of upcoming) {
+        const reg = db.prepare('SELECT quan_so FROM ban_dang_ky WHERE ma_dang_ky = ?').get(s.ma_dang_ky);
+        if (reg && Number(tRoom.suc_chua) < Number(reg.quan_so)) {
+          const e = new Error(`Sức chứa phòng thay thế (${tRoom.suc_chua}) nhỏ hơn quân số lớp (${reg.quan_so} SV).`);
+          e.statusCode = 409; throw e;
+        }
+        const c = getRoomConflict(target, s.ngay, s.tiet_bat_dau, s.tiet_ket_thuc, s.ma_lich_phong);
+        if (c) {
+          const e = new Error(`Phòng thay thế ${target} bị trùng lịch với ${c.ma_lich_phong} vào ${s.ngay} tiết ${c.tiet_bat_dau}-${c.tiet_ket_thuc}.`);
+          e.statusCode = 409; throw e;
+        }
+      }
+      db.exec('BEGIN');
+      try {
+        db.prepare("UPDATE phong_thuc_hanh SET trang_thai = 'Bảo trì (0)' WHERE ma_phong = ?").run(id);
+        const upd = db.prepare('UPDATE lich_phong_thuc_hanh SET ma_phong = ?, ghi_chu = ? WHERE ma_lich_phong = ?');
+        for (const s of upcoming) {
+          upd.run(target, `Chuyển từ phòng ${id} do bảo trì`, s.ma_lich_phong);
+          addAuditLog(s.ma_lich_phong, b.nguoi_thuc_hien || 'admin', 'Chuyển phòng bảo trì', `${id} | ${s.ngay}`, `${target} | ${s.ngay}`);
+        }
+        db.exec('COMMIT');
+      } catch (err) { db.exec('ROLLBACK'); throw err; }
+      return `Đã đặt phòng ${id} sang Bảo trì và chuyển ${upcoming.length} buổi sắp tới sang ${target}.`;
+    },
+    async suggestRoomsForRegistration({ maDangKy, ngay }) {
+      const reg = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(maDangKy);
+      if (!reg) throw new Error('Không tìm thấy bản đăng ký.');
+      const ngayVN = toVNDate(ngay || reg.ngay_bat_dau);
+      const m = /(\d+)\s*-\s*(\d+)/.exec(reg.tiet_mong_muon || '1 - 3');
+      const tietBD = m ? Number(m[1]) : 1;
+      const tietKT = m ? Number(m[2]) : 3;
+      const rooms = db.prepare('SELECT * FROM phong_thuc_hanh ORDER BY suc_chua ASC').all()
+        .filter(r => r.trang_thai.startsWith('Sẵn sàng') && Number(r.suc_chua) >= Number(reg.quan_so) && !getRoomConflict(r.ma_phong, ngayVN, tietBD, tietKT))
+        .map(r => ({
+          ma_phong: r.ma_phong, ten_phong: r.ten_phong, vi_tri: r.vi_tri || '',
+          suc_chua: r.suc_chua, so_cho_du: Number(r.suc_chua) - Number(reg.quan_so)
+        }));
+      return { ngay: ngayVN, rooms };
+    },
 
     async createBanDangKy(b) {
       const ma = nextId('ban_dang_ky', 'ma_dang_ky', 'BDK', 3);
@@ -222,6 +321,10 @@ function createSqliteStore() {
       const tietBD = Number(b.tiet_bat_dau || 1);
       const tietKT = Number(b.tiet_ket_thuc || 3);
       if (tietKT < tietBD) throw new Error('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
+      const dStart = parseDateFlexible(b.ngay_bat_dau);
+      const dEnd = parseDateFlexible(b.ngay_ket_thuc);
+      if (!dStart || !dEnd) throw new Error('Ngày bắt đầu và ngày kết thúc không hợp lệ (dd/mm/yyyy).');
+      if (dStart.getTime() > dEnd.getTime()) throw new Error('Vi phạm ràng buộc ngày: Ngày bắt đầu không được lớn hơn ngày kết thúc!');
       db.prepare(`
         INSERT INTO ban_dang_ky (
           ma_dang_ky, nam_hoc, hoc_ky, giao_vien, ten_lop, quan_so, ten_mon_hoc,
@@ -243,16 +346,26 @@ function createSqliteStore() {
       const quanSo = Number(b.quan_so || (lop ? lop.quan_so : existing.quan_so));
       const tietBD = Number(b.tiet_bat_dau || 1);
       const tietKT = Number(b.tiet_ket_thuc || 3);
+      if (tietKT < tietBD) throw new Error('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
+      const dStart = parseDateFlexible(b.ngay_bat_dau || existing.ngay_bat_dau);
+      const dEnd = parseDateFlexible(b.ngay_ket_thuc || existing.ngay_ket_thuc);
+      if (dStart && dEnd && dStart.getTime() > dEnd.getTime()) {
+        throw new Error('Vi phạm ràng buộc ngày: Ngày bắt đầu không được lớn hơn ngày kết thúc!');
+      }
+      const nextWorkflow = (existing.trang_thai_xu_ly === 'CHO_GV_SUA' || existing.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI')
+        ? 'DA_SUA_GUI_LAI'
+        : (existing.trang_thai_xu_ly || 'MOI');
       db.prepare(`
         UPDATE ban_dang_ky SET nam_hoc = ?, hoc_ky = ?, ten_lop = ?, quan_so = ?, ten_mon_hoc = ?,
-        thu_trong_tuan = ?, tiet_mong_muon = ?, ngay_bat_dau = ?, ngay_ket_thuc = ?, tong_so_buoi = ?
+        thu_trong_tuan = ?, tiet_mong_muon = ?, ngay_bat_dau = ?, ngay_ket_thuc = ?, tong_so_buoi = ?,
+        trang_thai_xu_ly = ?, truong_loi = '', noi_dung_yeu_cau_sua = ''
         WHERE ma_dang_ky = ?
       `).run(
         b.nam_hoc || existing.nam_hoc, String(b.hoc_ky || existing.hoc_ky),
         b.ten_lop || existing.ten_lop, quanSo, b.ten_mon_hoc || existing.ten_mon_hoc,
         b.thu_trong_tuan || existing.thu_trong_tuan, `${tietBD} - ${tietKT}`,
         toVNDate(b.ngay_bat_dau || existing.ngay_bat_dau), toVNDate(b.ngay_ket_thuc || existing.ngay_ket_thuc),
-        Number(b.tong_so_buoi || existing.tong_so_buoi), id
+        Number(b.tong_so_buoi || existing.tong_so_buoi), nextWorkflow, id
       );
     },
     async deleteBanDangKy(id) {
@@ -269,16 +382,49 @@ function createSqliteStore() {
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
       if (action === 'cancel') {
-        db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Đã hủy (3)' WHERE ma_dang_ky = ?").run(id);
+        db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Đã hủy (3)', trang_thai_xu_ly = 'DA_XU_LY', truong_loi = '', noi_dung_yeu_cau_sua = '' WHERE ma_dang_ky = ?").run(id);
       } else if (action === 'approve') {
-        db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Đã duyệt (1)', ngay_duyet = ?, ly_do_tu_choi = '' WHERE ma_dang_ky = ?")
+        db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Đã duyệt (1)', ngay_duyet = ?, ly_do_tu_choi = '', trang_thai_xu_ly = 'DA_XU_LY', truong_loi = '', noi_dung_yeu_cau_sua = '' WHERE ma_dang_ky = ?")
           .run(formatDateVN(new Date()), id);
       } else if (action === 'reject') {
         const r = String(reason || '').trim();
         if (!r) throw new Error('Vui lòng nhập lý do từ chối.');
-        db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Từ chối (2)', ngay_duyet = ?, ly_do_tu_choi = ? WHERE ma_dang_ky = ?")
+        db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Từ chối (2)', ngay_duyet = ?, ly_do_tu_choi = ?, trang_thai_xu_ly = 'DA_XU_LY', truong_loi = '', noi_dung_yeu_cau_sua = '' WHERE ma_dang_ky = ?")
           .run(formatDateVN(new Date()), r, id);
       }
+    },
+    async requestRevisionBanDangKy(id, b = {}) {
+      const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
+      if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
+      if (!existing.trang_thai.startsWith('Chờ duyệt')) {
+        const e = new Error('Chỉ được gửi yêu cầu sửa đổi cho đơn đang Chờ duyệt.');
+        e.statusCode = 400;
+        throw e;
+      }
+      const fields = Array.isArray(b.truong_loi)
+        ? b.truong_loi.map(s => String(s).trim()).filter(Boolean).join(',')
+        : String(b.truong_loi || '').trim();
+      const note = String(b.noi_dung_yeu_cau_sua || '').trim() || 'Đơn đăng ký có thông tin vi phạm/xung đột, vui lòng sửa lại.';
+      db.prepare("UPDATE ban_dang_ky SET trang_thai_xu_ly = 'CHO_GV_SUA', truong_loi = ?, noi_dung_yeu_cau_sua = ? WHERE ma_dang_ky = ?")
+        .run(fields || 'ngay_bat_dau,ngay_ket_thuc', note, id);
+    },
+    async requestRejectBanDangKy(id, b = {}) {
+      const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
+      if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
+      if (!existing.trang_thai.startsWith('Chờ duyệt')) {
+        const e = new Error('Chỉ được gửi yêu cầu từ chối cho đơn đang Chờ duyệt.');
+        e.statusCode = 400;
+        throw e;
+      }
+      if ((existing.trang_thai_xu_ly || 'MOI') !== 'CHO_GV_SUA') {
+        const e = new Error('Chỉ được gửi yêu cầu từ chối sau khi đã gửi yêu cầu sửa đổi cho giáo viên.');
+        e.statusCode = 400;
+        throw e;
+      }
+      const note = String(b.noi_dung_yeu_cau_sua || existing.noi_dung_yeu_cau_sua || '').trim()
+        || 'Giáo viên chưa điều chỉnh lại lịch phù hợp, đề nghị Trưởng trung tâm từ chối đơn.';
+      db.prepare("UPDATE ban_dang_ky SET trang_thai_xu_ly = 'CHO_ADMIN_TU_CHOI', noi_dung_yeu_cau_sua = ? WHERE ma_dang_ky = ?")
+        .run(note, id);
     },
 
     async checkScheduleConflicts(b) {
@@ -287,27 +433,48 @@ function createSqliteStore() {
       const room = db.prepare('SELECT * FROM phong_thuc_hanh WHERE ma_phong = ?').get(b.ma_phong);
       if (!room) throw new Error('Không tìm thấy phòng thực hành.');
       const warnings = [];
+      const conflictFields = new Set();
       if (reg.trang_thai.startsWith('Từ chối') || reg.trang_thai.startsWith('Đã hủy')) {
         warnings.push(`Đơn ${reg.ma_dang_ky} đang ở trạng thái ${reg.trang_thai}, không cần xếp lịch.`);
       }
       if (!room.trang_thai.startsWith('Sẵn sàng')) warnings.push(`Phòng ${room.ten_phong} đang ở trạng thái ${room.trang_thai}.`);
-      if (Number(room.suc_chua) < Number(reg.quan_so)) warnings.push(`Sức chứa phòng (${room.suc_chua}) nhỏ hơn quân số lớp (${reg.quan_so} SV).`);
+      if (Number(room.suc_chua) < Number(reg.quan_so)) {
+        warnings.push(`Sức chứa phòng (${room.suc_chua}) nhỏ hơn quân số lớp (${reg.quan_so} SV).`);
+        conflictFields.add('ten_lop');
+      }
       const tietBD = Number(b.tiet_bat_dau || 1);
       const tietKT = Number(b.tiet_ket_thuc || 3);
-      if (tietKT < tietBD) warnings.push('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
+      if (tietKT < tietBD) {
+        warnings.push('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
+        conflictFields.add('tiet_bat_dau');
+        conflictFields.add('tiet_ket_thuc');
+      }
       const dates = generateCandidateDates(b.ngay_bat_dau || reg.ngay_bat_dau, b.ngay_ket_thuc || reg.ngay_ket_thuc, reg.thu_trong_tuan, Number(b.so_buoi_can_xep || reg.tong_so_buoi));
       const conflicts = [];
       for (const d of dates) {
         const c = getRoomConflict(room.ma_phong, d, tietBD, tietKT);
         if (c) conflicts.push(`${d} (${c.ma_lich_phong}: ${c.ten_lop}${c.ma_dang_ky === reg.ma_dang_ky ? ' (đã xếp cho chính đơn này)' : ''})`);
       }
-      if (conflicts.length > 0) warnings.push(`Trùng lịch phòng ${room.ma_phong} vào: ${conflicts.join(', ')}.`);
+      if (conflicts.length > 0) {
+        warnings.push(`Trùng lịch phòng ${room.ma_phong} vào: ${conflicts.join(', ')}.`);
+        conflictFields.add('ngay_bat_dau');
+        conflictFields.add('ngay_ket_thuc');
+        conflictFields.add('thu_trong_tuan');
+        conflictFields.add('tiet_bat_dau');
+        conflictFields.add('tiet_ket_thuc');
+      }
+      if (warnings.length > 0 && conflictFields.size === 0) {
+        conflictFields.add('thu_trong_tuan');
+        conflictFields.add('tiet_bat_dau');
+        conflictFields.add('tiet_ket_thuc');
+      }
       const valid = warnings.length === 0;
       return {
         valid,
         message: valid
           ? `Hợp lệ: Phòng ${room.ten_phong} sẵn sàng, đủ sức chứa (${room.suc_chua} >= ${reg.quan_so}), không trùng tiết cho ${dates.length} buổi.`
           : warnings.join(' '),
+        conflictFields: [...conflictFields],
         candidateDates: dates
       };
     },
@@ -317,6 +484,11 @@ function createSqliteStore() {
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
       if (reg.trang_thai.startsWith('Từ chối') || reg.trang_thai.startsWith('Đã hủy')) {
         throw new Error(`Không thể xếp lịch cho đơn đang ở trạng thái ${reg.trang_thai}.`);
+      }
+      const dStart = parseDateFlexible(b.ngay_bat_dau || reg.ngay_bat_dau);
+      const dEnd = parseDateFlexible(b.ngay_ket_thuc || reg.ngay_ket_thuc);
+      if (dStart && dEnd && dStart.getTime() > dEnd.getTime()) {
+        throw new Error(`Vi phạm: Ngày bắt đầu (${formatDateVN(dStart)}) lớn hơn ngày kết thúc (${formatDateVN(dEnd)}).`);
       }
       const room = db.prepare('SELECT * FROM phong_thuc_hanh WHERE ma_phong = ?').get(b.ma_phong);
       if (!room) throw new Error('Vui lòng chọn phòng.');
@@ -382,6 +554,19 @@ function createSqliteStore() {
         WHERE ma_lich_phong = ?
       `).run(newPhong, newNgay, newBD, newKT, newKT - newBD + 1, b.nhan_vien_phu_trach || existing.nhan_vien_phu_trach, b.trang_thai || existing.trang_thai, b.ghi_chu !== undefined ? b.ghi_chu : existing.ghi_chu, id);
       addAuditLog(id, b.nguoi_thuc_hien || 'nv1', 'Dời lịch', oldDesc, newDesc);
+    },
+    async confirmDaySessions(b = {}) {
+      const ngayVN = toVNDate(b.ngay);
+      const maNV = String(b.nhan_vien_phu_trach || '').split(' - ')[0].trim();
+      if (!ngayVN || !maNV) throw new Error('Vui lòng chọn Ngày và Nhân viên phụ trách.');
+      const rows = db.prepare("SELECT * FROM lich_phong_thuc_hanh WHERE ngay = ? AND nhan_vien_phu_trach LIKE ? AND trang_thai LIKE 'Chưa diễn ra%'")
+        .all(ngayVN, `${maNV} -%`);
+      const upd = db.prepare("UPDATE lich_phong_thuc_hanh SET trang_thai = 'Đã sử dụng (1)' WHERE ma_lich_phong = ?");
+      for (const s of rows) {
+        upd.run(s.ma_lich_phong);
+        addAuditLog(s.ma_lich_phong, b.nguoi_thuc_hien || 'nv1', 'Xác nhận hoàn thành theo ngày', 'Chưa diễn ra (0)', 'Đã sử dụng (1)');
+      }
+      return { count: rows.length, message: `Đã xác nhận hoàn thành ${rows.length} buổi cho nhân viên ${maNV} ngày ${ngayVN}.` };
     },
 
     async createGiaoVien(b) {
@@ -478,14 +663,22 @@ function createSqliteStore() {
     async deleteLopHoc(id) { db.prepare('DELETE FROM lop_hoc WHERE ma_lop = ?').run(id); },
 
     async computeStats(filters = {}) {
-      const { maPhong = '', ngayTu = '', ngayDen = '' } = filters;
+      const { maPhong = '', ngayTu = '', ngayDen = '', namHoc = '', hocKy = '' } = filters;
       const dtTu = parseDateFlexible(ngayTu);
       const dtDen = parseDateFlexible(ngayDen);
       const allRooms = db.prepare('SELECT * FROM phong_thuc_hanh ORDER BY ma_phong').all();
-      const allRegs = db.prepare('SELECT * FROM ban_dang_ky').all();
+      const allRegsRaw = db.prepare('SELECT * FROM ban_dang_ky').all();
+      const regMap = new Map(allRegsRaw.map(r => [r.ma_dang_ky, r]));
+      const allRegs = allRegsRaw.filter(r =>
+        (!namHoc || r.nam_hoc === namHoc) &&
+        (!hocKy || String(r.hoc_ky) === String(hocKy))
+      );
       const allSessionsRaw = db.prepare('SELECT * FROM lich_phong_thuc_hanh').all();
       const allSessions = allSessionsRaw.filter(s => {
+        const parent = regMap.get(s.ma_dang_ky) || {};
         if (maPhong && s.ma_phong !== maPhong) return false;
+        if (namHoc && parent.nam_hoc !== namHoc) return false;
+        if (hocKy && String(parent.hoc_ky) !== String(hocKy)) return false;
         if (dtTu || dtDen) {
           const sd = parseDateFlexible(s.ngay);
           if (sd) {
@@ -518,11 +711,40 @@ function createSqliteStore() {
         const sessions = allSessions.filter(s => s.nhan_vien_phu_trach.startsWith(prefix) || s.nhan_vien_phu_trach.includes(nv.ho_ten));
         return { ma_nhan_vien: nv.ma_nhan_vien, ho_ten: nv.ho_ten, tong_buoi_phu_trach: sessions.length, da_hoan_thanh: sessions.filter(s => s.trang_thai.startsWith('Đã sử dụng')).length, chua_dien_ra: sessions.filter(s => s.trang_thai.startsWith('Chưa diễn ra')).length };
       });
+      const boMonList = db.prepare('SELECT * FROM bo_mon ORDER BY ma_bo_mon').all();
+      const tkBoMon = boMonList.map(bm => {
+        const gvNames = new Set(giaoVienList.filter(g => g.ma_bo_mon === bm.ma_bo_mon).map(g => g.ho_ten));
+        const regs = allRegs.filter(r => gvNames.has(r.giao_vien));
+        const doneSessions = allSessions.filter(s => gvNames.has(s.giao_vien) && s.trang_thai.startsWith('Đã sử dụng'));
+        return {
+          ma_bo_mon: bm.ma_bo_mon, ten_bo_mon: bm.ten_bo_mon,
+          so_don: regs.length, tong_buoi: doneSessions.length,
+          tong_tiet: doneSessions.reduce((a, s) => a + Number(s.tong_thoi_gian || 0), 0)
+        };
+      });
       const readyRooms = allRooms.filter(r => r.trang_thai.startsWith('Sẵn sàng')).length;
       const pendingRegs = allRegs.filter(r => r.trang_thai.startsWith('Chờ duyệt')).length;
       const activeSessions = allSessions.filter(s => !s.trang_thai.startsWith('Hủy')).length;
       const avgPct = tkPhong.length > 0 ? (tkPhong.reduce((a, b) => a + b.ty_le_num, 0) / tkPhong.length).toFixed(1) : '0.0';
-      return { kpi: { phongSanSang: `${readyRooms} / ${allRooms.length} phòng`, donChoDuyet: `${pendingRegs} đơn`, buoiThucHanh: `${activeSessions} buổi`, tyLeSuDungTB: `${avgPct}%` }, tkPhong, tkGiaoVien, tkNhanVien };
+      return { kpi: { phongSanSang: `${readyRooms} / ${allRooms.length} phòng`, donChoDuyet: `${pendingRegs} đơn`, buoiThucHanh: `${activeSessions} buổi`, tyLeSuDungTB: `${avgPct}%` }, tkPhong, tkGiaoVien, tkNhanVien, tkBoMon };
+    },
+    async runSqlCatalogItem(id) {
+      const item = SQL_CATALOG.find(x => x.id === id);
+      if (!item) throw new Error('Không tìm thấy câu SQL trong danh mục.');
+      return {
+        engine: 'sqlite',
+        item,
+        tables: [{
+          title: 'Thông báo (Chế độ SQLite dự phòng)',
+          columns: ['MaCau', 'TacGia', 'KyThuat', 'GhiChu'],
+          rows: [{
+            MaCau: item.id,
+            TacGia: item.author,
+            KyThuat: item.technique,
+            GhiChu: 'Câu T-SQL chuyên biệt SQL Server (xem kết quả chạy thật khi chạy Web kết nối SQL Server trên máy tính cá nhân hoặc trong SSMS).'
+          }]
+        }]
+      };
     }
   };
 }

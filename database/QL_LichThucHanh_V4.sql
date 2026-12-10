@@ -109,6 +109,9 @@ CREATE TABLE dbo.BanDangKy (
     TrangThai          TINYINT       NOT NULL CONSTRAINT DF_BanDangKy_TrangThai DEFAULT (0), -- 0: Chờ duyệt, 1: Đã duyệt, 2: Từ chối, 3: Đã hủy
     NgayDuyet          DATETIME      NULL,
     LyDoTuChoi         NVARCHAR(200) NULL,
+    TrangThaiXuLy      NVARCHAR(30)  NOT NULL CONSTRAINT DF_BanDangKy_TrangThaiXuLy DEFAULT (N'MOI'), -- MOI | CHO_GV_SUA | DA_SUA_GUI_LAI | CHO_ADMIN_TU_CHOI | DA_XU_LY
+    TruongLoi          NVARCHAR(200) NULL,
+    NoiDungYeuCauSua   NVARCHAR(500) NULL,
     MaGiaoVien         NVARCHAR(10)  NOT NULL,
     MaLop              NVARCHAR(10)  NOT NULL,
     MaMonHoc           NVARCHAR(10)  NOT NULL,
@@ -118,6 +121,14 @@ CREATE TABLE dbo.BanDangKy (
     CONSTRAINT FK_BanDangKy_MonHoc   FOREIGN KEY (MaMonHoc)        REFERENCES dbo.MonHoc(MaMonHoc),
     CONSTRAINT FK_BanDangKy_TaiKhoan FOREIGN KEY (MaTaiKhoanDuyet) REFERENCES dbo.TaiKhoan(MaTaiKhoan)
 );
+GO
+
+IF COL_LENGTH(N'dbo.BanDangKy', N'TrangThaiXuLy') IS NULL
+    ALTER TABLE dbo.BanDangKy ADD TrangThaiXuLy NVARCHAR(30) NOT NULL CONSTRAINT DF_BanDangKy_TrangThaiXuLy_Mig DEFAULT (N'MOI');
+IF COL_LENGTH(N'dbo.BanDangKy', N'TruongLoi') IS NULL
+    ALTER TABLE dbo.BanDangKy ADD TruongLoi NVARCHAR(200) NULL;
+IF COL_LENGTH(N'dbo.BanDangKy', N'NoiDungYeuCauSua') IS NULL
+    ALTER TABLE dbo.BanDangKy ADD NoiDungYeuCauSua NVARCHAR(500) NULL;
 GO
 
 IF OBJECT_ID(N'dbo.LichPhongThucHanh', N'U') IS NULL
@@ -408,10 +419,13 @@ AS
 BEGIN
     SET NOCOUNT ON;
     UPDATE dbo.BanDangKy
-    SET TrangThai       = @TrangThai,
-        NgayDuyet       = CASE WHEN @TrangThai IN (1, 2) THEN GETDATE() ELSE NgayDuyet END,
-        LyDoTuChoi      = CASE WHEN @TrangThai = 2 THEN @LyDoTuChoi ELSE NULL END,
-        MaTaiKhoanDuyet = COALESCE(@MaTaiKhoanDuyet, MaTaiKhoanDuyet)
+    SET TrangThai        = @TrangThai,
+        NgayDuyet        = CASE WHEN @TrangThai IN (1, 2) THEN GETDATE() ELSE NgayDuyet END,
+        LyDoTuChoi       = CASE WHEN @TrangThai = 2 THEN @LyDoTuChoi ELSE NULL END,
+        MaTaiKhoanDuyet  = COALESCE(@MaTaiKhoanDuyet, MaTaiKhoanDuyet),
+        TrangThaiXuLy    = N'DA_XU_LY',
+        TruongLoi        = NULL,
+        NoiDungYeuCauSua = NULL
     WHERE MaDangKy = @MaDangKy;
 END
 GO
@@ -437,5 +451,20 @@ BEGIN
         N'TK000'
     FROM deleted d
     JOIN inserted i ON d.MaLichPhong = i.MaLichPhong;
+END
+GO
+
+CREATE OR ALTER TRIGGER dbo.trg_BanDangKy_KiemTraNgay
+ON dbo.BanDangKy
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (SELECT 1 FROM inserted WHERE NgayBatDau > NgayKetThuc)
+    BEGIN
+        RAISERROR(N'Vi phạm ràng buộc ngày: Ngày bắt đầu không được lớn hơn ngày kết thúc!', 16, 1);
+        ROLLBACK TRANSACTION;
+        RETURN;
+    END
 END
 GO

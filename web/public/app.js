@@ -13,6 +13,8 @@
     showNotif: false,
     mobileMenuOpen: false,
     selectedIds: {},
+    sqlCatalog: null,
+    sqlCatalogResult: null,
     datLichMessage: null,
     viewFilters: {
       xemLichMaDK: '',
@@ -130,6 +132,7 @@
       { id: 'phong-thuc-hanh', label: 'Quản Lý Phòng', title: 'Danh Sách Phòng Thực Hành', icon: 'room' },
       { id: 'danh-muc', label: 'Danh Mục Đào Tạo', title: 'Quản Lý Môn Học - Bộ Môn - Lớp Học', icon: 'catalog' },
       { id: 'lich-su', label: 'Lịch Sử Thay Đổi', title: 'Nhật Ký Thay Đổi Lịch Thực Hành', icon: 'history' },
+      { id: 'sql-showcase', label: 'Khai Thác SQL (40 Câu)', title: 'Trình Diễn 40 Câu Truy Vấn & T-SQL (Bảo & Dương)', icon: 'catalog' },
       { id: 'ho-so', label: 'Tài Khoản Admin', title: session.hoTen, icon: 'dashboard' }
     ];
   }
@@ -148,14 +151,45 @@
     return `<span class="badge badge-neutral">${esc(s)}</span>`;
   }
 
-  function toInputDate(vnDate) {
-    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(vnDate || '').trim());
+  function workflowBadge(r) {
+    if (!r || !String(r.trang_thai || '').startsWith('Chờ duyệt')) return '';
+    switch (r.trang_thai_xu_ly) {
+      case 'CHO_GV_SUA':
+        return '<span class="badge badge-danger" style="margin-top:3px;">! Cần sửa đổi</span>';
+      case 'DA_SUA_GUI_LAI':
+        return '<span class="badge badge-info" style="margin-top:3px;">↻ GV đã sửa lại</span>';
+      case 'CHO_ADMIN_TU_CHOI':
+        return '<span class="badge badge-danger" style="margin-top:3px;">⛔ Đề nghị từ chối</span>';
+      default:
+        return '';
+    }
+  }
+
+  function toInputDate(vnOrIso) {
+    const s = String(vnOrIso || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
     return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
   }
 
-  function formatVNFromInput(iso) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+  function formatVNFromInput(isoOrVn) {
+    const s = String(isoOrVn || '').trim();
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) return s;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
     return m ? `${m[3]}/${m[2]}/${m[1]}` : '';
+  }
+
+  function parseVNDate(str) {
+    const s = String(str || '').trim();
+    let m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
+    if (m) {
+      const dt = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]), 12, 0, 0);
+      if (dt.getFullYear() === Number(m[3]) && dt.getMonth() === Number(m[2]) - 1 && dt.getDate() === Number(m[1])) return dt;
+      return null;
+    }
+    m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+    return null;
   }
 
   function parseTietRange(str) {
@@ -163,20 +197,17 @@
     return m ? [Number(m[1]), Number(m[2])] : ['', ''];
   }
 
-  function weekdayLabelFromIso(iso) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
-    if (!m) return '';
-    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+  function weekdayLabelFromDate(dateStr) {
+    const d = parseVNDate(dateStr);
+    if (!d) return '';
     const map = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
     return map[d.getDay()] || '';
   }
 
-  function countSessionsBetween(startIso, endIso, thuLabel) {
-    const ms = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(startIso || ''));
-    const me = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(endIso || ''));
-    if (!ms || !me) return '';
-    const start = new Date(Number(ms[1]), Number(ms[2]) - 1, Number(ms[3]), 12, 0, 0);
-    const end = new Date(Number(me[1]), Number(me[2]) - 1, Number(me[3]), 12, 0, 0);
+  function countSessionsBetween(startStr, endStr, thuLabel) {
+    const start = parseVNDate(startStr);
+    const end = parseVNDate(endStr);
+    if (!start || !end) return '';
     if (end < start) return '';
     const dowMap = { 'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6 };
     const targetDow = dowMap[thuLabel];
@@ -192,6 +223,55 @@
       cur.setDate(cur.getDate() + 7);
     }
     return count || 1;
+  }
+
+  function datePickerField({ id = '', name = '', value = '', disabled = false, required = false }) {
+    const vnVal = formatVNFromInput(value) || (String(value || '').trim());
+    const isoVal = toInputDate(vnVal);
+    return `
+      <div class="date-picker-wrap">
+        <input class="input date-vn-input" type="text" ${id ? `id="${esc(id)}"` : ''} ${name ? `name="${esc(name)}"` : ''} value="${esc(vnVal)}" placeholder="dd/mm/yyyy" maxlength="10" ${disabled ? 'disabled' : ''} ${required ? 'required' : ''} />
+        ${disabled ? '' : `
+          <input class="date-native-hidden" type="date" tabindex="-1" value="${esc(isoVal)}" />
+          <button type="button" class="date-cal-btn" title="Chọn ngày (dd/mm/yyyy)" aria-label="Chọn từ lịch">📅</button>
+        `}
+      </div>
+    `;
+  }
+
+  function wireDatePickers(root) {
+    if (!root) return;
+    root.querySelectorAll('.date-picker-wrap').forEach(wrap => {
+      const txt = wrap.querySelector('.date-vn-input');
+      const nat = wrap.querySelector('.date-native-hidden');
+      const btn = wrap.querySelector('.date-cal-btn');
+      if (!txt || !nat || !btn) return;
+
+      btn.onclick = () => {
+        const iso = toInputDate(txt.value);
+        if (iso) nat.value = iso;
+        if (typeof nat.showPicker === 'function') {
+          try { nat.showPicker(); return; } catch {}
+        }
+        nat.click();
+      };
+
+      nat.onchange = () => {
+        if (!nat.value) return;
+        txt.value = formatVNFromInput(nat.value);
+        txt.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+
+      txt.addEventListener('blur', () => {
+        const d = parseVNDate(txt.value);
+        if (d) {
+          const dd = String(d.getDate()).padStart(2, '0');
+          const mm = String(d.getMonth() + 1).padStart(2, '0');
+          txt.value = `${dd}/${mm}/${d.getFullYear()}`;
+          nat.value = `${d.getFullYear()}-${mm}-${dd}`;
+        }
+      });
+    });
   }
 
   async function refreshData(alsoStats = false) {
@@ -259,8 +339,8 @@
         <div class="login-card">
           <div class="login-brand">
             ${mtaLogoImg(116)}
-            <h1>HỌC VIỆN KỸ THUẬT QUÂN SỰ</h1>
-            <p>Hệ Thống Quản Lý Lịch Thực Hành Phòng Máy (ITlab Web)</p>
+            <h1>Hệ Thống Quản Lý Lịch Thực Hành Phòng Máy (ITlab Web)</h1>
+            <p>HỌC VIỆN KỸ THUẬT QUÂN SỰ</p>
             <div class="login-badges">
               <span>Giáo viên</span>
               <span>Nhân viên</span>
@@ -389,7 +469,11 @@
     const currentMenu = menus.find(m => m.id === state.activeMenu) || menus[0];
     state.activeMenu = currentMenu.id;
 
-    const notifs = state.snapshot.notifications || [];
+    const notifs = (state.snapshot.notifications || []).filter(n => {
+      if (n.roles && !n.roles.includes(state.session.vaiTro)) return false;
+      if (n.giaoVien && n.giaoVien !== state.session.hoTen) return false;
+      return true;
+    });
     const initials = (state.session.hoTen || 'U').split(' ').slice(-1)[0].slice(0, 2).toUpperCase();
 
     const app = document.getElementById('app');
@@ -399,8 +483,8 @@
           <div class="sidebar-brand" id="sidebar-home-btn">
             ${mtaLogoImg(44)}
             <div class="sidebar-brand-text">
-              <strong>HV Kỹ Thuật Quân Sự</strong>
-              <span>Quản Lý Phòng Máy</span>
+              <strong>Quản Lý Phòng Máy</strong>
+              <span>HV Kỹ Thuật Quân Sự</span>
             </div>
           </div>
           <div class="sidebar-user">
@@ -437,7 +521,9 @@
                 ${state.showNotif ? `
                   <div class="notif-popover">
                     <h4>Thông báo hệ thống</h4>
-                    ${notifs.map(n => `<div class="notif-item ${esc(n.type)}">${esc(n.text)}</div>`).join('')}
+                    ${notifs.length === 0 ? '<div class="notif-item info">Không có thông báo mới.</div>' : notifs.map((n, idx) => `
+                      <div class="notif-item ${esc(n.type)}${n.targetMenu ? ' clickable' : ''}" data-notif-idx="${idx}">${esc(n.text)}</div>
+                    `).join('')}
                   </div>
                 ` : ''}
               </div>
@@ -468,6 +554,12 @@
         if (state.activeMenu === 'bao-cao' && !state.stats) {
           await refreshData(true);
         }
+        if (state.activeMenu === 'sql-showcase' && !state.sqlCatalog) {
+          try {
+            const cat = await api('/api/sql-catalog');
+            state.sqlCatalog = cat.items || [];
+          } catch (err) { toast(err.message, 'error'); }
+        }
         render();
       };
     });
@@ -475,6 +567,24 @@
       state.showNotif = !state.showNotif;
       render();
     };
+    app.querySelectorAll('[data-notif-idx]').forEach(el => {
+      el.onclick = () => {
+        const n = notifs[Number(el.dataset.notifIdx)];
+        if (!n || !n.targetMenu) return;
+        state.showNotif = false;
+        state.activeMenu = n.targetMenu;
+        if (n.targetId) {
+          if (n.targetMenu === 'ban-dang-ky') state.selectedIds.bdk = n.targetId;
+          if (n.targetMenu === 'xep-lich') {
+            state.selectedIds.xepLichReg = n.targetId;
+            state.selectedIds.xepCheckResult = null;
+            state.selectedIds.xepDraft = null;
+          }
+          if (n.targetMenu === 'duyet-lich') state.selectedIds.duyetLich = n.targetId;
+        }
+        render();
+      };
+    });
     app.querySelector('#topbar-logout-btn').onclick = logout;
 
     const container = document.getElementById('page-content');
@@ -483,21 +593,23 @@
 
   function renderActivePage(menuId, container) {
     switch (menuId) {
-      case 'ho-so': return renderHoSo(container);
-      case 'dat-lich': return renderDatLich(container);
-      case 'ban-dang-ky': return renderBanDangKy(container);
-      case 'xem-lich': return renderXemLich(container);
-      case 'phong-thuc-hanh': return renderPhongThucHanh(container);
-      case 'xep-lich': return renderXepLich(container);
-      case 'lich-su': return renderLichSu(container);
-      case 'bao-cao': return renderBaoCao(container);
-      case 'duyet-lich': return renderDuyetLich(container);
-      case 'ql-giao-vien': return renderQuanLyGiaoVien(container);
-      case 'ql-nhan-vien': return renderQuanLyNhanVien(container);
-      case 'ql-tai-khoan': return renderQuanLyTaiKhoan(container);
-      case 'danh-muc': return renderDanhMuc(container);
+      case 'ho-so': renderHoSo(container); break;
+      case 'dat-lich': renderDatLich(container); break;
+      case 'ban-dang-ky': renderBanDangKy(container); break;
+      case 'xem-lich': renderXemLich(container); break;
+      case 'phong-thuc-hanh': renderPhongThucHanh(container); break;
+      case 'xep-lich': renderXepLich(container); break;
+      case 'lich-su': renderLichSu(container); break;
+      case 'bao-cao': renderBaoCao(container); break;
+      case 'duyet-lich': renderDuyetLich(container); break;
+      case 'ql-giao-vien': renderQuanLyGiaoVien(container); break;
+      case 'ql-nhan-vien': renderQuanLyNhanVien(container); break;
+      case 'ql-tai-khoan': renderQuanLyTaiKhoan(container); break;
+      case 'danh-muc': renderDanhMuc(container); break;
+      case 'sql-showcase': renderSqlShowcase(container); break;
       default: container.innerHTML = '<div class="card"><div class="card-body">Mục không tồn tại.</div></div>';
     }
+    wireDatePickers(container);
   }
 
   // --- 1. HỒ SƠ CÁ NHÂN ---
@@ -530,7 +642,7 @@
             ` : `
               <div class="field">
                 <label>Ngày sinh</label>
-                <input class="input" type="date" name="ngaySinh" value="${esc(toInputDate(p.ngay_sinh))}" />
+                ${datePickerField({ name: 'ngaySinh', value: p.ngay_sinh || '' })}
               </div>
               <div class="field">
                 <label>Giới tính</label>
@@ -626,12 +738,12 @@
               </select>
             </div>
             <div class="field">
-              <label>Từ ngày (chọn trên lịch)</label>
-              <input class="input" type="date" id="dl-tu-ngay" name="ngay_bat_dau" required />
+              <label>Từ ngày (dd/mm/yyyy)</label>
+              ${datePickerField({ id: 'dl-tu-ngay', name: 'ngay_bat_dau', required: true })}
             </div>
             <div class="field">
-              <label>Đến ngày (chọn trên lịch)</label>
-              <input class="input" type="date" id="dl-den-ngay" name="ngay_ket_thuc" required />
+              <label>Đến ngày (dd/mm/yyyy)</label>
+              ${datePickerField({ id: 'dl-den-ngay', name: 'ngay_ket_thuc', required: true })}
             </div>
             <div class="field">
               <label>Thứ trong tuần</label>
@@ -675,8 +787,15 @@
 
     const syncScheduleCalc = (fromStartDate = false) => {
       if (fromStartDate && tuNgayEl.value) {
-        const autoThu = weekdayLabelFromIso(tuNgayEl.value);
+        const autoThu = weekdayLabelFromDate(tuNgayEl.value);
         if (autoThu && autoThu !== 'Chủ nhật') thuEl.value = autoThu;
+      }
+      const d1 = parseVNDate(tuNgayEl.value);
+      const d2 = parseVNDate(denNgayEl.value);
+      if (d1 && d2 && d1 > d2) {
+        soBuoiEl.value = '';
+        toast('Lưu ý: Từ ngày không được lớn hơn Đến ngày!', 'error');
+        return;
       }
       if (tuNgayEl.value && denNgayEl.value && thuEl.value) {
         const cnt = countSessionsBetween(tuNgayEl.value, denNgayEl.value, thuEl.value);
@@ -731,6 +850,14 @@
     const canEditSelected = selected && selected.trang_thai.startsWith('Chờ duyệt');
     const canDeleteSelected = selected && (selected.trang_thai.startsWith('Đã hủy') || selected.trang_thai.startsWith('Từ chối'));
     const [tBD, tKT] = parseTietRange(selected?.tiet_mong_muon || '');
+    const needsRevision = Boolean(
+      selected &&
+      selected.trang_thai.startsWith('Chờ duyệt') &&
+      (selected.trang_thai_xu_ly === 'CHO_GV_SUA' || selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI')
+    );
+    const errFields = new Set(needsRevision && Array.isArray(selected.truong_loi) ? selected.truong_loi : []);
+    const errCls = (key) => (errFields.has(key) ? ' field-error-mark' : '');
+    const errMark = (key) => (errFields.has(key) ? '<span class="field-error-icon" title="Mục cần sửa đổi theo góp ý của nhân viên">!</span>' : '');
 
     container.innerHTML = `
       <div class="card">
@@ -772,8 +899,8 @@
                       <td>${esc(r.ten_lop)}</td>
                       <td>${esc(r.ten_mon_hoc)}</td>
                       <td>${esc(r.thu_trong_tuan)} | ${esc(r.tiet_mong_muon)}<br/><small>${esc(r.ngay_bat_dau)} - ${esc(r.ngay_ket_thuc)}</small></td>
-                      <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}</td>
-                      <td>${statusBadge(r.trang_thai)}</td>
+                      <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
+                      <td>${statusBadge(r.trang_thai)}${workflowBadge(r) ? `<br/>${workflowBadge(r)}` : ''}</td>
                     </tr>
                   `).join('')}
               </tbody>
@@ -787,13 +914,20 @@
             ${selected ? `<button type="button" class="btn btn-sm btn-ghost" id="bdk-clear-btn">Làm trống</button>` : ''}
           </div>
           <div class="card-body">
+            ${needsRevision ? `
+              <div class="alert-box invalid" style="margin-bottom: 12px;">
+                <strong>⚠ Yêu cầu sửa đổi từ Nhân viên phòng máy:</strong>
+                ${esc(selected.noi_dung_yeu_cau_sua || 'Thông tin đơn đăng ký bị xung đột/vi phạm.')}
+                <br/><small>Vui lòng điều chỉnh các ô viền đỏ có dấu <strong>!</strong> bên dưới rồi bấm <strong>Lưu sửa đổi &amp; Gửi lại đơn</strong>.</small>
+              </div>
+            ` : ''}
             <form id="bdk-detail-form" class="form-grid-2">
               <div class="field"><label>Mã đăng ký</label><input class="input" value="${esc(selected?.ma_dang_ky || '')}" placeholder="Chọn 1 dòng bên trái..." readonly /></div>
               <div class="field"><label>Trạng thái</label><input class="input" value="${esc(selected?.trang_thai || '')}" readonly /></div>
               <div class="field"><label>Năm học</label><input class="input" name="nam_hoc" value="${esc(selected?.nam_hoc || '')}" ${!canEditSelected ? 'readonly' : ''} /></div>
               <div class="field"><label>Học kỳ</label><input class="input" name="hoc_ky" value="${esc(selected?.hoc_ky || '')}" ${!canEditSelected ? 'readonly' : ''} /></div>
-              <div class="field">
-                <label>Lớp</label>
+              <div class="field${errCls('ten_lop')}">
+                <label>Lớp ${errMark('ten_lop')}</label>
                 <select class="select" name="ten_lop" ${!canEditSelected ? 'disabled' : ''}>
                   <option value="">-- Chọn lớp --</option>
                   ${state.snapshot.lopHoc.map(l => `<option value="${esc(l.ten_lop)}" ${selected?.ten_lop === l.ten_lop ? 'selected' : ''}>${esc(l.ten_lop)} (${l.quan_so} SV)</option>`).join('')}
@@ -806,34 +940,34 @@
                   ${state.snapshot.monHoc.map(m => `<option value="${esc(m.ten_mon_hoc)}" ${selected?.ten_mon_hoc === m.ten_mon_hoc ? 'selected' : ''}>${esc(m.ten_mon_hoc)}</option>`).join('')}
                 </select>
               </div>
-              <div class="field">
-                <label>Từ ngày</label>
-                <input class="input" type="date" id="bdk-tu-ngay" name="ngay_bat_dau" value="${esc(toInputDate(selected?.ngay_bat_dau))}" ${!canEditSelected ? 'disabled' : ''} />
+              <div class="field${errCls('ngay_bat_dau')}">
+                <label>Từ ngày (dd/mm/yyyy) ${errMark('ngay_bat_dau')}</label>
+                ${datePickerField({ id: 'bdk-tu-ngay', name: 'ngay_bat_dau', value: selected?.ngay_bat_dau || '', disabled: !canEditSelected })}
               </div>
-              <div class="field">
-                <label>Đến ngày</label>
-                <input class="input" type="date" id="bdk-den-ngay" name="ngay_ket_thuc" value="${esc(toInputDate(selected?.ngay_ket_thuc))}" ${!canEditSelected ? 'disabled' : ''} />
+              <div class="field${errCls('ngay_ket_thuc')}">
+                <label>Đến ngày (dd/mm/yyyy) ${errMark('ngay_ket_thuc')}</label>
+                ${datePickerField({ id: 'bdk-den-ngay', name: 'ngay_ket_thuc', value: selected?.ngay_ket_thuc || '', disabled: !canEditSelected })}
               </div>
-              <div class="field">
-                <label>Thứ trong tuần</label>
+              <div class="field${errCls('thu_trong_tuan')}">
+                <label>Thứ trong tuần ${errMark('thu_trong_tuan')}</label>
                 <select class="select" id="bdk-thu" name="thu_trong_tuan" ${!canEditSelected ? 'disabled' : ''}>
                   <option value="">-- Chọn thứ --</option>
                   ${['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'].map(d => `<option value="${d}" ${selected?.thu_trong_tuan === d ? 'selected' : ''}>${d}</option>`).join('')}
                 </select>
               </div>
-              <div class="field">
-                <label>Tổng số buổi</label>
+              <div class="field${errCls('tong_so_buoi')}">
+                <label>Tổng số buổi ${errMark('tong_so_buoi')}</label>
                 <input class="input" type="number" min="1" max="30" id="bdk-so-buoi" name="tong_so_buoi" value="${esc(selected?.tong_so_buoi || '')}" ${!canEditSelected ? 'readonly' : ''} />
               </div>
-              <div class="field">
-                <label>Tiết bắt đầu</label>
+              <div class="field${errCls('tiet_bat_dau')}">
+                <label>Tiết bắt đầu ${errMark('tiet_bat_dau')}</label>
                 <select class="select" name="tiet_bat_dau" ${!canEditSelected ? 'disabled' : ''}>
                   <option value="">-- Tiết BĐ --</option>
                   ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${tBD === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
                 </select>
               </div>
-              <div class="field">
-                <label>Tiết kết thúc</label>
+              <div class="field${errCls('tiet_ket_thuc')}">
+                <label>Tiết kết thúc ${errMark('tiet_ket_thuc')}</label>
                 <select class="select" name="tiet_ket_thuc" ${!canEditSelected ? 'disabled' : ''}>
                   <option value="">-- Tiết KT --</option>
                   ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${tKT === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
@@ -841,9 +975,10 @@
               </div>
               <div class="field"><label>Ngày đăng ký</label><input class="input" value="${esc(selected?.ngay_dang_ky || '')}" readonly /></div>
               <div class="field"><label>Ngày duyệt</label><input class="input" value="${esc(selected?.ngay_duyet || '')}" readonly /></div>
+              <div class="field form-span-2"><label>Số tiết chưa diễn ra còn lại (fn_SoTietConLaiCuaDangKy)</label><input class="input" value="${selected ? `${selected.so_tiet_con_lai || 0} tiết` : ''}" readonly /></div>
               <div class="field form-span-2"><label>Lý do từ chối</label><textarea class="textarea" rows="2" readonly>${esc(selected?.ly_do_tu_choi || '')}</textarea></div>
               <div class="btn-row form-span-2">
-                <button type="button" class="btn btn-primary" id="bdk-edit-btn" ${!canEditSelected ? 'disabled' : ''}>Sửa đơn đang chọn</button>
+                <button type="button" class="btn btn-primary" id="bdk-edit-btn" ${!canEditSelected ? 'disabled' : ''}>${needsRevision ? 'Lưu sửa đổi & Gửi lại đơn' : 'Sửa đơn đang chọn'}</button>
                 <button type="button" class="btn btn-warning" id="bdk-cancel-btn" ${!canEditSelected ? 'disabled' : ''}>Hủy bản đăng ký</button>
                 <button type="button" class="btn btn-danger" id="bdk-delete-btn" ${!canDeleteSelected ? 'disabled' : ''}>Xóa bản đăng ký</button>
                 <button type="button" class="btn btn-cyan" id="bdk-view-sched-btn" ${!selected ? 'disabled' : ''}>Xem lịch đã xếp</button>
@@ -871,8 +1006,15 @@
       const buoiEl = container.querySelector('#bdk-so-buoi');
       const syncBdk = (fromStart = false) => {
         if (fromStart && tuEl.value) {
-          const autoThu = weekdayLabelFromIso(tuEl.value);
+          const autoThu = weekdayLabelFromDate(tuEl.value);
           if (autoThu && autoThu !== 'Chủ nhật') thuEl.value = autoThu;
+        }
+        const d1 = parseVNDate(tuEl.value);
+        const d2 = parseVNDate(denEl.value);
+        if (d1 && d2 && d1 > d2) {
+          buoiEl.value = '';
+          toast('Lưu ý: Từ ngày không được lớn hơn Đến ngày!', 'error');
+          return;
         }
         if (tuEl.value && denEl.value && thuEl.value) {
           const cnt = countSessionsBetween(tuEl.value, denEl.value, thuEl.value);
@@ -894,7 +1036,7 @@
           });
           state.snapshot = res.data;
           state.selectedIds.bdk = null;
-          toast(`Đã cập nhật ${selected.ma_dang_ky}.`, 'success');
+          toast(needsRevision ? `Đã sửa và gửi lại đơn ${selected.ma_dang_ky} cho nhân viên kiểm tra.` : `Đã cập nhật ${selected.ma_dang_ky}.`, 'success');
           renderPagePreserveFocus();
         } catch (err) { toast(err.message, 'error'); }
       };
@@ -933,7 +1075,11 @@
     const fText = state.selectedIds.xl_fText || '';
     const fPhong = state.selectedIds.xl_fPhong || '';
     const fTT = state.selectedIds.xl_fTT || '';
+    const fTu = state.selectedIds.xl_fTu || '';
+    const fDen = state.selectedIds.xl_fDen || '';
     const fMaDK = state.viewFilters.xemLichMaDK || '';
+    const dtTu = parseVNDate(fTu);
+    const dtDen = parseVNDate(fDen);
 
     const filtered = state.snapshot.lichPhong.filter(l => {
       if (fMaDK && l.ma_dang_ky !== fMaDK) return false;
@@ -944,6 +1090,13 @@
       }
       if (fPhong && l.ma_phong !== fPhong) return false;
       if (fTT && l.trang_thai !== fTT) return false;
+      if (dtTu || dtDen) {
+        const dl = parseVNDate(l.ngay);
+        if (dl) {
+          if (dtTu && dl < dtTu) return false;
+          if (dtDen && dl > dtDen) return false;
+        }
+      }
       return true;
     });
 
@@ -953,7 +1106,10 @@
       <div class="card">
         <div class="card-header">
           <h3>Tìm Kiếm Lịch Thực Hành</h3>
-          ${fMaDK ? `<button type="button" class="btn btn-sm btn-ghost" id="xl-clear-dk">Đang lọc theo ${esc(fMaDK)} ✕</button>` : ''}
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            ${fMaDK ? `<button type="button" class="btn btn-sm btn-ghost" id="xl-clear-dk">Đang lọc theo ${esc(fMaDK)} ✕</button>` : ''}
+            ${isEmployee ? '<button type="button" class="btn btn-sm btn-success" id="xl-confirm-day-btn">Xác nhận hoàn thành theo ngày</button>' : ''}
+          </div>
         </div>
         <div class="card-body filter-grid">
           <div class="field">
@@ -967,7 +1123,9 @@
               ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${fPhong === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)}</option>`).join('')}
             </select>
           </div>
-          <div class="field">
+          <div class="field sm"><label>Từ ngày</label>${datePickerField({ id: 'xl-f-tu', value: fTu })}</div>
+          <div class="field sm"><label>Đến ngày</label>${datePickerField({ id: 'xl-f-den', value: fDen })}</div>
+          <div class="field sm">
             <label>Trạng thái</label>
             <select class="select" id="xl-f-tt">
               <option value="">Tất cả</option>
@@ -1017,8 +1175,8 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label>Ngày học</label>
-                  <input class="input" type="date" name="ngay" value="${esc(toInputDate(selected.ngay))}" ${!isEmployee ? 'disabled' : ''} />
+                  <label>Ngày học (dd/mm/yyyy)</label>
+                  ${datePickerField({ name: 'ngay', value: selected.ngay || '', disabled: !isEmployee })}
                 </div>
                 <div class="field">
                   <label>Tiết bắt đầu</label>
@@ -1069,7 +1227,46 @@
     }
     container.querySelector('#xl-f-text').oninput = (e) => { state.selectedIds.xl_fText = e.target.value; renderPagePreserveFocus(); };
     container.querySelector('#xl-f-phong').onchange = (e) => { state.selectedIds.xl_fPhong = e.target.value; renderPagePreserveFocus(); };
+    container.querySelector('#xl-f-tu').onchange = (e) => { state.selectedIds.xl_fTu = e.target.value; renderPagePreserveFocus(); };
+    container.querySelector('#xl-f-den').onchange = (e) => { state.selectedIds.xl_fDen = e.target.value; renderPagePreserveFocus(); };
     container.querySelector('#xl-f-tt').onchange = (e) => { state.selectedIds.xl_fTT = e.target.value; renderPagePreserveFocus(); };
+    if (isEmployee) {
+      const cBtn = container.querySelector('#xl-confirm-day-btn');
+      if (cBtn) cBtn.onclick = () => {
+        openModal('Xác Nhận Hoàn Thành Ca Trực Theo Ngày (sp_XacNhanHoanThanhTheoNgay)', `
+          <form id="confirm-day-form" class="form-grid-2">
+            <div class="field"><label>Ngày xác nhận (dd/mm/yyyy)</label>${datePickerField({ id: 'cd-ngay', name: 'ngay', value: '06/01/2026', required: true })}</div>
+            <div class="field">
+              <label>Nhân viên trực</label>
+              <select class="select" name="nhan_vien_phu_trach">
+                ${state.snapshot.nhanVien.map(nv => {
+                  const val = `${nv.ma_nhan_vien} - ${nv.ho_ten}`;
+                  const isMe = state.session.maHoSo === nv.ma_nhan_vien;
+                  return `<option value="${esc(val)}" ${isMe ? 'selected' : ''}>${esc(val)}</option>`;
+                }).join('')}
+              </select>
+            </div>
+            <div class="btn-row form-span-2">
+              <button type="submit" class="btn btn-success">Xác nhận hoàn thành toàn bộ buổi trong ngày</button>
+            </div>
+          </form>
+        `);
+        const modalEl = document.getElementById('modal-root');
+        wireDatePickers(modalEl);
+        document.getElementById('confirm-day-form').onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = Object.fromEntries(new FormData(e.target));
+          fd.nguoi_thuc_hien = state.session.tenDangNhap;
+          try {
+            const res = await api('/api/lich-phong/confirm-day', { method: 'POST', body: JSON.stringify(fd) });
+            state.snapshot = res.data;
+            closeModal();
+            toast(res.message, 'success');
+            renderPagePreserveFocus();
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      };
+    }
     container.querySelectorAll('[data-row-id]').forEach(tr => {
       tr.onclick = () => { state.selectedIds.xemLich = tr.dataset.rowId; renderPagePreserveFocus(); };
     });
@@ -1109,7 +1306,7 @@
   // --- 5. PHÒNG THỰC HÀNH ---
   function renderPhongThucHanh(container) {
     const canEdit = state.session.vaiTro === 'TruongTrungTam';
-    const fNgay = state.selectedIds.ph_ngay || '2026-01-12';
+    const fNgay = state.selectedIds.ph_ngay || '12/01/2026';
     const fBD = state.selectedIds.ph_tietBD || 1;
     const fKT = state.selectedIds.ph_tietKT || 3;
     const fSC = Number(state.selectedIds.ph_sucChua || 0);
@@ -1133,7 +1330,7 @@
             : ''}
         </div>
         <div class="card-body filter-grid">
-          <div class="field sm"><label>Ngày kiểm tra</label><input class="input" type="date" id="ph-f-ngay" value="${esc(fNgay)}" /></div>
+          <div class="field sm"><label>Ngày kiểm tra</label>${datePickerField({ id: 'ph-f-ngay', value: fNgay })}</div>
           <div class="field sm">
             <label>Tiết BĐ</label>
             <select class="select" id="ph-f-bd">${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(fBD) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}</select>
@@ -1205,6 +1402,7 @@
                   <button type="button" class="btn btn-cyan" id="ph-add-btn">Thêm</button>
                   <button type="button" class="btn btn-primary" id="ph-edit-btn" ${!selected ? 'disabled' : ''}>Sửa</button>
                   <button type="button" class="btn btn-danger" id="ph-del-btn" ${!selected ? 'disabled' : ''}>Xóa</button>
+                  <button type="button" class="btn btn-warning" id="ph-maint-btn" ${!selected ? 'disabled' : ''}>Bảo trì &amp; Chuyển lịch</button>
                 </div>
               ` : ''}
             </form>
@@ -1263,6 +1461,41 @@
           state.snapshot = res.data; state.selectedIds.phong = null; toast(`Đã xóa phòng ${selected.ma_phong}.`, 'success'); renderPagePreserveFocus();
         } catch (err) { toast(err.message, 'error'); }
       };
+      container.querySelector('#ph-maint-btn').onclick = () => {
+        if (!selected) return;
+        const readyOthers = state.snapshot.phongThucHanh.filter(p => p.ma_phong !== selected.ma_phong && p.trang_thai.startsWith('Sẵn sàng'));
+        openModal(`Chuyển Phòng Khi Bảo Trì (${selected.ma_phong}) - sp_ChuyenPhongKhiBaoTri`, `
+          <form id="maint-transfer-form" class="form-grid-2">
+            <div class="field"><label>Phòng bảo trì</label><input class="input" value="${esc(`${selected.ma_phong} - ${selected.ten_phong}`)}" readonly /></div>
+            <div class="field"><label>Chuyển lịch từ ngày (dd/mm/yyyy)</label>${datePickerField({ name: 'tu_ngay', value: '01/01/2026', required: true })}</div>
+            <div class="field form-span-2">
+              <label>Phòng thay thế (Sẵn sàng)</label>
+              <select class="select" name="ma_phong_thay_the" required>
+                ${readyOthers.length === 0 ? '<option value="">-- Không có phòng sẵn sàng khác --</option>' :
+                  readyOthers.map(p => `<option value="${esc(p.ma_phong)}">${esc(p.ma_phong)} - ${esc(p.ten_phong)} (${p.suc_chua} máy)</option>`).join('')}
+              </select>
+            </div>
+            <div class="btn-row form-span-2">
+              <button type="submit" class="btn btn-warning" ${readyOthers.length === 0 ? 'disabled' : ''}>Đặt Bảo trì &amp; Chuyển toàn bộ lịch sắp tới</button>
+            </div>
+          </form>
+        `);
+        wireDatePickers(document.getElementById('modal-root'));
+        document.getElementById('maint-transfer-form').onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = Object.fromEntries(new FormData(e.target));
+          fd.nguoi_thuc_hien = state.session.tenDangNhap;
+          try {
+            const res = await api(`/api/phong-thuc-hanh/${encodeURIComponent(selected.ma_phong)}/maintenance-transfer`, {
+              method: 'POST', body: JSON.stringify(fd)
+            });
+            state.snapshot = res.data;
+            closeModal();
+            toast(res.message, 'success');
+            renderPagePreserveFocus();
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      };
     }
   }
 
@@ -1286,8 +1519,32 @@
       ? state.snapshot.lichPhong.filter(l => l.ma_dang_ky === selectedReg.ma_dang_ky)
       : state.snapshot.lichPhong;
     const [tBD, tKT] = parseTietRange(selectedReg?.tiet_mong_muon || '1 - 3');
-    const checkResult = state.selectedIds.xepCheckResult || null;
     const remaining = selectedReg ? Math.max(1, selectedReg.tong_so_buoi - selectedReg.so_buoi_da_xep) : '';
+    const regSig = selectedReg
+      ? `${selectedReg.ma_dang_ky}|${selectedReg.ngay_bat_dau}|${selectedReg.ngay_ket_thuc}|${selectedReg.tiet_mong_muon}|${selectedReg.ten_lop}|${selectedReg.tong_so_buoi}|${selectedReg.thu_trong_tuan}`
+      : '';
+    if (selectedReg && (!state.selectedIds.xepDraft || state.selectedIds.xepDraft._sig !== regSig)) {
+      state.selectedIds.xepDraft = {
+        _sig: regSig,
+        ma_dang_ky: selectedReg.ma_dang_ky,
+        ma_phong: state.snapshot.phongThucHanh[0]?.ma_phong || 'PH01',
+        nhan_vien_phu_trach: state.snapshot.nhanVien[0] ? `${state.snapshot.nhanVien[0].ma_nhan_vien} - ${state.snapshot.nhanVien[0].ho_ten}` : 'NV001 - Nguyễn Văn An',
+        so_buoi_can_xep: String(remaining),
+        ngay_bat_dau: selectedReg.ngay_bat_dau,
+        ngay_ket_thuc: selectedReg.ngay_ket_thuc,
+        tiet_bat_dau: String(tBD || 1),
+        tiet_ket_thuc: String(tKT || 3)
+      };
+      state.selectedIds.xepCheckResult = null;
+    }
+    const draft = state.selectedIds.xepDraft || {};
+    const checkResult = state.selectedIds.xepCheckResult || null;
+    const suggestResult = state.selectedIds.xepSuggest || null;
+    const canGenerate = Boolean(selectedReg && checkResult && checkResult.valid);
+    const wf = selectedReg ? (selectedReg.trang_thai_xu_ly || 'MOI') : 'MOI';
+    const showRequestRevisionBtn = Boolean(selectedReg && checkResult && !checkResult.valid && wf !== 'CHO_GV_SUA' && wf !== 'CHO_ADMIN_TU_CHOI');
+    const showRequestRejectBtn = Boolean(selectedReg && wf === 'CHO_GV_SUA' && !canGenerate);
+    const showWaitingAdminBtn = Boolean(selectedReg && wf === 'CHO_ADMIN_TU_CHOI' && !canGenerate);
 
     container.innerHTML = `
       <div class="card">
@@ -1327,8 +1584,8 @@
                         <td>${esc(r.giao_vien)}</td>
                         <td>${esc(r.ten_lop)} (${r.quan_so} SV)</td>
                         <td>${esc(r.ten_mon_hoc)}</td>
-                        <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}</td>
-                        <td>${statusBadge(r.trang_thai)}</td>
+                        <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
+                        <td>${statusBadge(r.trang_thai)}${workflowBadge(r) ? `<br/>${workflowBadge(r)}` : ''}</td>
                       </tr>
                     `).join('')}
                 </tbody>
@@ -1370,44 +1627,67 @@
                 <div class="field"><label>Mã đăng ký</label><input class="input" name="ma_dang_ky" value="${esc(selectedReg.ma_dang_ky)}" readonly /></div>
                 <div class="field"><label>Lớp / Quân số</label><input class="input" value="${esc(`${selectedReg.ten_lop} (${selectedReg.quan_so} SV)`)}" readonly /></div>
                 <div class="field form-span-2">
-                  <label>Phòng phù hợp</label>
-                  <select class="select" name="ma_phong">
-                    ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}">${esc(p.ma_phong)} - ${esc(p.ten_phong)} (${p.suc_chua} máy - ${p.trang_thai})</option>`).join('')}
+                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                    <label>Phòng phù hợp</label>
+                    <button type="button" class="btn btn-sm btn-cyan" id="xep-suggest-btn">Gợi ý phòng phù hợp</button>
+                  </div>
+                  <select class="select" name="ma_phong" data-xep-field="ma_phong">
+                    ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${draft.ma_phong === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)} (${p.suc_chua} máy - ${p.trang_thai})</option>`).join('')}
                   </select>
+                  ${suggestResult && suggestResult.ma_dang_ky === selectedReg.ma_dang_ky ? `
+                    <div class="suggest-box">
+                      <small><strong>Gợi ý từ SP sp_TimPhongPhuHopChoDangKy (${esc(suggestResult.ngay)}):</strong> ${suggestResult.rooms.length === 0 ? 'Không tìm thấy phòng phù hợp/trống.' : 'Bấm để chọn nhanh phòng tối ưu (dư chỗ ít nhất):'}</small>
+                      ${suggestResult.rooms.length > 0 ? `
+                        <div class="suggest-chips">
+                          ${suggestResult.rooms.map(r => `
+                            <button type="button" class="suggest-chip ${draft.ma_phong === r.ma_phong ? 'active' : ''}" data-pick-room="${esc(r.ma_phong)}">
+                              ${esc(r.ma_phong)} - ${esc(r.ten_phong)} (${r.suc_chua} máy, dư ${r.so_cho_du})
+                            </button>
+                          `).join('')}
+                        </div>
+                      ` : ''}
+                    </div>
+                  ` : ''}
                 </div>
                 <div class="field">
                   <label>NV phụ trách</label>
-                  <select class="select" name="nhan_vien_phu_trach">
-                    ${state.snapshot.nhanVien.map(nv => `<option value="${esc(`${nv.ma_nhan_vien} - ${nv.ho_ten}`)}">${esc(`${nv.ma_nhan_vien} - ${nv.ho_ten}`)}</option>`).join('')}
+                  <select class="select" name="nhan_vien_phu_trach" data-xep-field="nhan_vien_phu_trach">
+                    ${state.snapshot.nhanVien.map(nv => {
+                      const val = `${nv.ma_nhan_vien} - ${nv.ho_ten}`;
+                      return `<option value="${esc(val)}" ${draft.nhan_vien_phu_trach === val ? 'selected' : ''}>${esc(val)}</option>`;
+                    }).join('')}
                   </select>
                 </div>
                 <div class="field">
                   <label>Số buổi cần sinh thêm</label>
-                  <input class="input" type="number" min="1" max="30" name="so_buoi_can_xep" value="${esc(remaining)}" />
+                  <input class="input" type="number" min="1" max="30" name="so_buoi_can_xep" data-xep-field="so_buoi_can_xep" value="${esc(draft.so_buoi_can_xep ?? remaining)}" />
                 </div>
-                <div class="field"><label>Ngày bắt đầu</label><input class="input" type="date" name="ngay_bat_dau" value="${esc(toInputDate(selectedReg.ngay_bat_dau))}" /></div>
-                <div class="field"><label>Đến ngày</label><input class="input" type="date" name="ngay_ket_thuc" value="${esc(toInputDate(selectedReg.ngay_ket_thuc))}" /></div>
+                <div class="field"><label>Ngày bắt đầu (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nbd', name: 'ngay_bat_dau', value: draft.ngay_bat_dau ?? selectedReg.ngay_bat_dau })}</div>
+                <div class="field"><label>Đến ngày (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nkt', name: 'ngay_ket_thuc', value: draft.ngay_ket_thuc ?? selectedReg.ngay_ket_thuc })}</div>
                 <div class="field">
                   <label>Tiết bắt đầu</label>
-                  <select class="select" name="tiet_bat_dau">
-                    ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${tBD === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
+                  <select class="select" name="tiet_bat_dau" data-xep-field="tiet_bat_dau">
+                    ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(draft.tiet_bat_dau || tBD) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
                   </select>
                 </div>
                 <div class="field">
                   <label>Tiết kết thúc</label>
-                  <select class="select" name="tiet_ket_thuc">
-                    ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${tKT === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
+                  <select class="select" name="tiet_ket_thuc" data-xep-field="tiet_ket_thuc">
+                    ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(draft.tiet_ket_thuc || tKT) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
                   </select>
                 </div>
                 <div class="field form-span-2">
                   <label>Kết quả kiểm tra xung đột</label>
                   <div class="alert-box ${checkResult ? (checkResult.valid ? 'valid' : 'invalid') : ''}">
-                    ${esc(checkResult ? checkResult.message : 'Kiểm tra: trạng thái phòng, sức chứa >= quân số, và không trùng ngày/tiết đã xếp trong LichPhongThucHanh.')}
+                    ${esc(checkResult ? checkResult.message : 'Nhấn "Kiểm tra xung đột" để xác thực điều kiện (trạng thái phòng, sức chứa >= quân số, ngày hợp lệ, không trùng tiết) trước khi mở khóa nút Sinh lịch chi tiết.')}
                   </div>
                 </div>
                 <div class="btn-row form-span-2">
                   <button type="button" class="btn btn-warning" id="xep-check-btn">Kiểm tra xung đột</button>
-                  <button type="button" class="btn btn-success" id="xep-gen-btn">Sinh lịch chi tiết</button>
+                  <button type="button" class="btn btn-success" id="xep-gen-btn" ${!canGenerate ? 'disabled title="Phải kiểm tra xung đột không vi phạm mới mở khóa"' : ''}>Sinh lịch chi tiết</button>
+                  ${showRequestRevisionBtn ? '<button type="button" class="btn btn-orange" id="xep-req-revise-btn">Gửi Yêu Cầu Sửa Đổi</button>' : ''}
+                  ${showRequestRejectBtn ? '<button type="button" class="btn btn-danger" id="xep-req-reject-btn">Gửi Yêu Cầu Từ Chối</button>' : ''}
+                  ${showWaitingAdminBtn ? '<button type="button" class="btn btn-danger" disabled>Đã gửi yêu cầu từ chối (chờ Admin)</button>' : ''}
                 </div>
               </form>
             ` : '<p class="alert-box">Chọn một bản đăng ký ở danh sách bên trái để phân bổ phòng và kiểm tra xung đột.</p>'}
@@ -1423,35 +1703,121 @@
       tr.onclick = () => {
         state.selectedIds.xepLichReg = tr.dataset.regId;
         state.selectedIds.xepCheckResult = null;
+        state.selectedIds.xepDraft = null;
         renderPagePreserveFocus();
       };
     });
 
     const clr = container.querySelector('#xep-clear-btn');
-    if (clr) clr.onclick = () => { state.selectedIds.xepLichReg = null; state.selectedIds.xepCheckResult = null; renderPagePreserveFocus(); };
+    if (clr) clr.onclick = () => { state.selectedIds.xepLichReg = null; state.selectedIds.xepCheckResult = null; state.selectedIds.xepDraft = null; renderPagePreserveFocus(); };
 
     if (selectedReg) {
       const getPayload = () => ({
         ...Object.fromEntries(new FormData(container.querySelector('#xep-form'))),
         nguoi_thuc_hien: state.session.tenDangNhap
       });
+      const onDraftChange = (field, val, resetCheck = true) => {
+        if (state.selectedIds.xepDraft) state.selectedIds.xepDraft[field] = val;
+        if (resetCheck && state.selectedIds.xepCheckResult) {
+          state.selectedIds.xepCheckResult = null;
+          renderPagePreserveFocus();
+        }
+      };
+      container.querySelectorAll('[data-xep-field]').forEach(el => {
+        const key = el.dataset.xepField;
+        const reset = key !== 'nhan_vien_phu_trach';
+        el.onchange = () => onDraftChange(key, el.value, reset);
+        if (el.tagName === 'INPUT') {
+          el.oninput = () => onDraftChange(key, el.value, reset);
+        }
+      });
+      const nbdEl = container.querySelector('#xep-nbd');
+      const nktEl = container.querySelector('#xep-nkt');
+      if (nbdEl) {
+        nbdEl.onchange = () => onDraftChange('ngay_bat_dau', nbdEl.value, true);
+        nbdEl.oninput = () => onDraftChange('ngay_bat_dau', nbdEl.value, true);
+      }
+      if (nktEl) {
+        nktEl.onchange = () => onDraftChange('ngay_ket_thuc', nktEl.value, true);
+        nktEl.oninput = () => onDraftChange('ngay_ket_thuc', nktEl.value, true);
+      }
+
+      container.querySelectorAll('[data-pick-room]').forEach(btn => {
+        btn.onclick = () => {
+          onDraftChange('ma_phong', btn.dataset.pickRoom, true);
+          renderPagePreserveFocus();
+        };
+      });
+      const sugBtn = container.querySelector('#xep-suggest-btn');
+      if (sugBtn) {
+        sugBtn.onclick = async () => {
+          try {
+            const payload = getPayload();
+            const res = await api(`/api/xep-lich/suggest-rooms?maDangKy=${encodeURIComponent(selectedReg.ma_dang_ky)}&ngay=${encodeURIComponent(payload.ngay_bat_dau || '')}`);
+            state.selectedIds.xepSuggest = { ma_dang_ky: selectedReg.ma_dang_ky, ngay: res.ngay, rooms: res.rooms || [] };
+            renderPagePreserveFocus();
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      }
       container.querySelector('#xep-check-btn').onclick = async () => {
         try {
-          const res = await api('/api/xep-lich/check', { method: 'POST', body: JSON.stringify(getPayload()) });
+          const payload = getPayload();
+          if (state.selectedIds.xepDraft) Object.assign(state.selectedIds.xepDraft, payload);
+          const res = await api('/api/xep-lich/check', { method: 'POST', body: JSON.stringify(payload) });
           state.selectedIds.xepCheckResult = res;
           renderPagePreserveFocus();
         } catch (err) { toast(err.message, 'error'); }
       };
       container.querySelector('#xep-gen-btn').onclick = async () => {
+        if (!canGenerate) {
+          toast('Vui lòng kiểm tra xung đột không vi phạm trước khi sinh lịch.', 'error');
+          return;
+        }
         try {
           const res = await api('/api/xep-lich/generate', { method: 'POST', body: JSON.stringify(getPayload()) });
           state.snapshot = res.data;
           state.selectedIds.xepLichReg = null;
           state.selectedIds.xepCheckResult = null;
+          state.selectedIds.xepDraft = null;
           toast(`Đã sinh ${res.createdIds.length} buổi thực hành cho ${selectedReg.ma_dang_ky}.`, 'success');
           renderPagePreserveFocus();
         } catch (err) { toast(err.message, 'error'); }
       };
+      const reqReviseBtn = container.querySelector('#xep-req-revise-btn');
+      if (reqReviseBtn) {
+        reqReviseBtn.onclick = async () => {
+          try {
+            const res = await api(`/api/ban-dang-ky/${encodeURIComponent(selectedReg.ma_dang_ky)}/request-revision`, {
+              method: 'POST',
+              body: JSON.stringify({
+                truong_loi: checkResult?.conflictFields || [],
+                noi_dung_yeu_cau_sua: checkResult?.message || '',
+                nguoi_thuc_hien: state.session.tenDangNhap
+              })
+            });
+            state.snapshot = res.data;
+            toast(`Đã gửi yêu cầu sửa đổi đơn ${selectedReg.ma_dang_ky} tới giáo viên ${selectedReg.giao_vien}.`, 'success');
+            renderPagePreserveFocus();
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      }
+      const reqRejectBtn = container.querySelector('#xep-req-reject-btn');
+      if (reqRejectBtn) {
+        reqRejectBtn.onclick = async () => {
+          try {
+            const res = await api(`/api/ban-dang-ky/${encodeURIComponent(selectedReg.ma_dang_ky)}/request-reject`, {
+              method: 'POST',
+              body: JSON.stringify({
+                noi_dung_yeu_cau_sua: checkResult?.message || selectedReg.noi_dung_yeu_cau_sua || '',
+                nguoi_thuc_hien: state.session.tenDangNhap
+              })
+            });
+            state.snapshot = res.data;
+            toast(`Đã gửi yêu cầu từ chối đơn ${selectedReg.ma_dang_ky} tới Trưởng trung tâm (Admin).`, 'success');
+            renderPagePreserveFocus();
+          } catch (err) { toast(err.message, 'error'); }
+        };
+      }
     }
   }
 
@@ -1551,8 +1917,10 @@
   function renderBaoCao(container) {
     const st = state.stats || {
       kpi: { phongSanSang: '-', donChoDuyet: '-', buoiThucHanh: '-', tyLeSuDungTB: '-' },
-      tkPhong: [], tkGiaoVien: [], tkNhanVien: []
+      tkPhong: [], tkGiaoVien: [], tkNhanVien: [], tkBoMon: []
     };
+    const fNH = state.selectedIds.bc_fNH || '';
+    const fHK = state.selectedIds.bc_fHK || '';
     const fPhong = state.selectedIds.bc_fPhong || '';
     const fTu = state.selectedIds.bc_fTu || '';
     const fDen = state.selectedIds.bc_fDen || '';
@@ -1569,10 +1937,25 @@
       <div class="card">
         <div class="card-header"><h3>Bộ Lọc Báo Cáo Thống Kê</h3></div>
         <div class="card-body filter-grid">
-          <div class="field sm"><label>Kỳ thống kê</label><select class="select"><option>Theo học kỳ</option><option>Theo tháng</option></select></div>
-          <div class="field sm"><label>Năm học</label><select class="select"><option>2025-2026</option><option>2024-2025</option></select></div>
-          <div class="field sm"><label>Từ ngày</label><input class="input" type="date" id="bc-f-tu" value="${esc(fTu)}" /></div>
-          <div class="field sm"><label>Đến ngày</label><input class="input" type="date" id="bc-f-den" value="${esc(fDen)}" /></div>
+          <div class="field sm">
+            <label>Học kỳ</label>
+            <select class="select" id="bc-f-hk">
+              <option value="">Tất cả học kỳ</option>
+              <option value="1" ${fHK === '1' ? 'selected' : ''}>Học kỳ 1</option>
+              <option value="2" ${fHK === '2' ? 'selected' : ''}>Học kỳ 2</option>
+              <option value="3" ${fHK === '3' ? 'selected' : ''}>Học kỳ Hè</option>
+            </select>
+          </div>
+          <div class="field sm">
+            <label>Năm học</label>
+            <select class="select" id="bc-f-nh">
+              <option value="">Tất cả năm học</option>
+              <option value="2025-2026" ${fNH === '2025-2026' ? 'selected' : ''}>2025-2026</option>
+              <option value="2026-2027" ${fNH === '2026-2027' ? 'selected' : ''}>2026-2027</option>
+            </select>
+          </div>
+          <div class="field sm"><label>Từ ngày</label>${datePickerField({ id: 'bc-f-tu', value: fTu })}</div>
+          <div class="field sm"><label>Đến ngày</label>${datePickerField({ id: 'bc-f-den', value: fDen })}</div>
           <div class="field">
             <label>Phòng TH</label>
             <select class="select" id="bc-f-phong">
@@ -1581,7 +1964,7 @@
             </select>
           </div>
           <button type="button" class="btn btn-primary" id="bc-run-btn">Tổng hợp lại</button>
-          <a class="btn btn-success" href="/api/thong-ke/export?maPhong=${encodeURIComponent(fPhong)}&ngayTu=${encodeURIComponent(fTu)}&ngayDen=${encodeURIComponent(fDen)}" target="_blank" style="text-decoration:none;">Xuất báo cáo Excel</a>
+          <a class="btn btn-success" href="/api/thong-ke/export?maPhong=${encodeURIComponent(fPhong)}&ngayTu=${encodeURIComponent(fTu)}&ngayDen=${encodeURIComponent(fDen)}&namHoc=${encodeURIComponent(fNH)}&hocKy=${encodeURIComponent(fHK)}" target="_blank" style="text-decoration:none;">Xuất báo cáo Excel</a>
         </div>
       </div>
 
@@ -1591,6 +1974,7 @@
             <button type="button" class="tab-btn ${tab === 'phong' ? 'active' : ''}" data-bc-tab="phong">Tỷ Lệ Sử Dụng Phòng</button>
             <button type="button" class="tab-btn ${tab === 'gv' ? 'active' : ''}" data-bc-tab="gv">Khối Lượng Giảng Dạy Giáo Viên</button>
             <button type="button" class="tab-btn ${tab === 'nv' ? 'active' : ''}" data-bc-tab="nv">Số Buổi Phụ Trách Nhân Viên</button>
+            <button type="button" class="tab-btn ${tab === 'bm' ? 'active' : ''}" data-bc-tab="bm">Tổng Hợp Bộ Môn (Học Kỳ)</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -1628,7 +2012,7 @@
                 `).join('')}
               </tbody>
             </table>
-          ` : `
+          ` : tab === 'nv' ? `
             <table class="data-table">
               <thead><tr><th>Mã NV</th><th>Họ tên</th><th>Tổng buổi phụ trách</th><th>Đã hoàn thành</th><th>Chưa diễn ra</th></tr></thead>
               <tbody>
@@ -1643,6 +2027,21 @@
                 `).join('')}
               </tbody>
             </table>
+          ` : `
+            <table class="data-table">
+              <thead><tr><th>Mã Bộ Môn</th><th>Tên Bộ Môn</th><th>Số Đơn Đăng Ký</th><th>Số Buổi Đã Hoàn Thành</th><th>Tổng Số Tiết</th></tr></thead>
+              <tbody>
+                ${(st.tkBoMon || []).map(r => `
+                  <tr>
+                    <td><strong>${esc(r.ma_bo_mon)}</strong></td>
+                    <td>${esc(r.ten_bo_mon)}</td>
+                    <td>${r.so_don}</td>
+                    <td>${r.tong_buoi}</td>
+                    <td><strong>${r.tong_tiet}</strong></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
           `}
         </div>
       </div>
@@ -1652,11 +2051,14 @@
       btn.onclick = () => { state.activeTab.baoCao = btn.dataset.bcTab; renderPagePreserveFocus(); };
     });
     container.querySelector('#bc-run-btn').onclick = async () => {
+      state.selectedIds.bc_fNH = container.querySelector('#bc-f-nh').value;
+      state.selectedIds.bc_fHK = container.querySelector('#bc-f-hk').value;
       state.selectedIds.bc_fPhong = container.querySelector('#bc-f-phong').value;
       state.selectedIds.bc_fTu = container.querySelector('#bc-f-tu').value;
       state.selectedIds.bc_fDen = container.querySelector('#bc-f-den').value;
       try {
-        const res = await api(`/api/thong-ke?maPhong=${encodeURIComponent(state.selectedIds.bc_fPhong)}&ngayTu=${encodeURIComponent(state.selectedIds.bc_fTu)}&ngayDen=${encodeURIComponent(state.selectedIds.bc_fDen)}`);
+        const qs = `maPhong=${encodeURIComponent(state.selectedIds.bc_fPhong)}&ngayTu=${encodeURIComponent(state.selectedIds.bc_fTu)}&ngayDen=${encodeURIComponent(state.selectedIds.bc_fDen)}&namHoc=${encodeURIComponent(state.selectedIds.bc_fNH)}&hocKy=${encodeURIComponent(state.selectedIds.bc_fHK)}`;
+        const res = await api(`/api/thong-ke?${qs}`);
         state.stats = res.stats;
         toast('Đã tổng hợp lại số liệu báo cáo.', 'success');
         renderPagePreserveFocus();
@@ -1718,9 +2120,9 @@
                       <td><strong>${esc(r.ma_dang_ky)}</strong></td>
                       <td>${esc(r.giao_vien)}</td>
                       <td>${esc(r.ten_lop)} - ${esc(r.ten_mon_hoc)}</td>
-                      <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}</td>
+                      <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
                       <td>${esc(r.ngay_dang_ky)}</td>
-                      <td>${statusBadge(r.trang_thai)}</td>
+                      <td>${statusBadge(r.trang_thai)}${workflowBadge(r) ? `<br/>${workflowBadge(r)}` : ''}</td>
                     </tr>
                   `).join('')}
               </tbody>
@@ -1732,6 +2134,12 @@
           <div class="card-header"><h3>Thông Tin Phê Duyệt</h3></div>
           <div class="card-body">
             ${selected ? `
+              ${selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' && selected.trang_thai.startsWith('Chờ duyệt') ? `
+                <div class="alert-box invalid" style="margin-bottom: 12px;">
+                  <strong>⛔ Đề nghị từ chối từ Nhân viên phòng máy:</strong>
+                  ${esc(selected.noi_dung_yeu_cau_sua || 'Đơn đăng ký vi phạm và chưa được giáo viên khắc phục.')}
+                </div>
+              ` : ''}
               <div class="form-grid-2">
                 <div class="field"><label>Mã đăng ký</label><input class="input" value="${esc(selected.ma_dang_ky)}" readonly /></div>
                 <div class="field"><label>Giáo viên</label><input class="input" value="${esc(selected.giao_vien)}" readonly /></div>
@@ -1741,7 +2149,7 @@
                 <div class="field form-span-2"><label>Trạng thái</label><input class="input" value="${esc(selected.trang_thai)}" readonly /></div>
                 <div class="field form-span-2">
                   <label>Lý do từ chối (bắt buộc nếu từ chối)</label>
-                  <textarea class="textarea" id="duyet-lydo" rows="2" placeholder="Nhập lý do từ chối...">${esc(selected.ly_do_tu_choi)}</textarea>
+                  <textarea class="textarea" id="duyet-lydo" rows="2" placeholder="Nhập lý do từ chối...">${esc(selected.ly_do_tu_choi || (selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' ? selected.noi_dung_yeu_cau_sua : ''))}</textarea>
                 </div>
               </div>
               <div class="btn-row">
@@ -1863,7 +2271,7 @@
             <form id="gv-form" class="form-grid-2">
               <div class="field"><label>Mã giáo viên</label><input class="input" name="ma_giao_vien" value="${esc(selected?.ma_giao_vien || '')}" placeholder="Tự sinh nếu để trống" /></div>
               <div class="field"><label>Họ tên</label><input class="input" name="ho_ten" value="${esc(selected?.ho_ten || '')}" /></div>
-              <div class="field"><label>Ngày sinh</label><input class="input" type="date" name="ngay_sinh" value="${esc(toInputDate(selected?.ngay_sinh))}" /></div>
+              <div class="field"><label>Ngày sinh</label>${datePickerField({ name: 'ngay_sinh', value: selected?.ngay_sinh || '' })}</div>
               <div class="field">
                 <label>Giới tính</label>
                 <select class="select" name="gioi_tinh">
@@ -1981,7 +2389,7 @@
             <form id="nv-form" class="form-grid-2">
               <div class="field"><label>Mã nhân viên</label><input class="input" name="ma_nhan_vien" value="${esc(selected?.ma_nhan_vien || '')}" placeholder="Tự sinh nếu để trống" /></div>
               <div class="field"><label>Họ tên</label><input class="input" name="ho_ten" value="${esc(selected?.ho_ten || '')}" /></div>
-              <div class="field"><label>Ngày sinh</label><input class="input" type="date" name="ngay_sinh" value="${esc(toInputDate(selected?.ngay_sinh))}" /></div>
+              <div class="field"><label>Ngày sinh</label>${datePickerField({ name: 'ngay_sinh', value: selected?.ngay_sinh || '' })}</div>
               <div class="field">
                 <label>Giới tính</label>
                 <select class="select" name="gioi_tinh">
@@ -2425,6 +2833,154 @@
         state.snapshot = res.data; clearDmSelection(); toast('Đã xóa mục.', 'success'); renderPagePreserveFocus();
       } catch (err) { toast(err.message, 'error'); }
     };
+  }
+
+  // --- 14. TRUNG TÂM DEMO 40 CÂU SQL & T-SQL ---
+  function renderSqlShowcase(container) {
+    const items = state.sqlCatalog || [];
+    if (!state.sqlCatalog) {
+      container.innerHTML = '<div class="card"><div class="card-body">Đang tải danh mục 40 câu SQL &amp; T-SQL...</div></div>';
+      api('/api/sql-catalog').then(cat => {
+        state.sqlCatalog = cat.items || [];
+        render();
+      }).catch(err => toast(err.message, 'error'));
+      return;
+    }
+
+    const fAuthor = state.selectedIds.sql_author || '';
+    const fGroup = state.selectedIds.sql_group || '';
+    const fQ = state.selectedIds.sql_q || '';
+
+    const filtered = items.filter(it => {
+      if (fAuthor && it.author !== fAuthor) return false;
+      if (fGroup && it.group !== fGroup) return false;
+      if (fQ) {
+        const q = fQ.toLowerCase();
+        const hay = `${it.title} ${it.technique} ${it.file} ${it.sql}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const selected = filtered.find(x => x.id === state.selectedIds.sqlItem) || filtered[0] || null;
+    const runRes = (state.sqlCatalogResult && state.sqlCatalogResult.item?.id === selected?.id)
+      ? state.sqlCatalogResult
+      : null;
+
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <h3>Kho Trình Diễn Trọn Bộ 40 Câu SQL &amp; T-SQL (Chương 3)</h3>
+          <span class="badge badge-info">${filtered.length} / ${items.length} câu</span>
+        </div>
+        <div class="card-body filter-grid">
+          <div class="field">
+            <label>Thành viên</label>
+            <select class="select" id="sql-f-author">
+              <option value="">Tất cả thành viên (40 câu)</option>
+              <option value="Vũ Ngọc Bảo" ${fAuthor === 'Vũ Ngọc Bảo' ? 'selected' : ''}>Vũ Ngọc Bảo (20 câu)</option>
+              <option value="Nguyễn Vũ Thái Dương" ${fAuthor === 'Nguyễn Vũ Thái Dương' ? 'selected' : ''}>Nguyễn Vũ Thái Dương (20 câu)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Nhóm bài tập</label>
+            <select class="select" id="sql-f-group">
+              <option value="">Tất cả nhóm</option>
+              <option value="Truy vấn SQL phức tạp" ${fGroup === 'Truy vấn SQL phức tạp' ? 'selected' : ''}>10 Truy vấn SQL phức tạp</option>
+              <option value="Lập trình T-SQL" ${fGroup === 'Lập trình T-SQL' ? 'selected' : ''}>10 Lập trình T-SQL (Trigger / Cursor / SP / Func)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Tìm kiếm từ khóa</label>
+            <input class="input" id="sql-f-q" value="${esc(fQ)}" placeholder="Nhập tên hàm, SP, kỹ thuật (CTE, Trigger, Cursor)..." />
+          </div>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header"><h3>Danh Sách Câu Hỏi (${filtered.length})</h3></div>
+          <div class="table-wrap" style="max-height: 600px; overflow-y: auto;">
+            <table class="data-table">
+              <thead><tr><th>Câu</th><th>Thành viên</th><th>Nội dung &amp; Kỹ thuật</th></tr></thead>
+              <tbody>
+                ${filtered.length === 0 ? '<tr><td colspan="3" class="empty-row">Không có câu SQL phù hợp.</td></tr>' :
+                  filtered.map(it => `
+                    <tr data-sql-id="${esc(it.id)}" class="${selected?.id === it.id ? 'selected' : ''}">
+                      <td><strong>#${it.number}</strong><br/><small>${it.group === 'Lập trình T-SQL' ? 'T-SQL' : 'SQL'}</small></td>
+                      <td>${esc(it.author.replace('Vũ ', '').replace('Nguyễn Vũ ', ''))}</td>
+                      <td><strong>${esc(it.title)}</strong><br/><small style="color:var(--slate-500);">${esc(it.technique)}</small></td>
+                    </tr>
+                  `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Chi Tiết &amp; Chạy Thử Trên SQL Server</h3>
+            ${selected?.webMenu && selected.webMenu !== 'sql-showcase' ? `<button type="button" class="btn btn-sm btn-ghost" id="sql-jump-web">Mở màn hình Web liên quan →</button>` : ''}
+          </div>
+          <div class="card-body">
+            ${selected ? `
+              <div style="display:flex; flex-direction:column; gap:10px;">
+                <div><strong>Câu ${selected.number} (${esc(selected.author)} — ${esc(selected.group)}):</strong> ${esc(selected.title)}</div>
+                <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                  <span class="badge badge-info">${esc(selected.technique)}</span>
+                  <span class="badge badge-neutral">File SSMS: ${esc(selected.file)}</span>
+                  <span class="badge badge-success">Web: ${esc(selected.webFeature)}</span>
+                </div>
+                <pre class="sql-code-box">${esc(selected.runSql || selected.sql)}</pre>
+                <div class="btn-row" style="margin-top:4px;">
+                  <button type="button" class="btn btn-primary" id="sql-run-btn">Chạy trực tiếp trên SQL Server</button>
+                </div>
+                ${runRes ? (runRes.tables || []).map(tbl => `
+                  <div style="margin-top:8px;">
+                    <div style="font-weight:700; color:var(--navy-900); margin-bottom:6px;">${esc(tbl.title)} (${tbl.rows.length} dòng)</div>
+                    <div class="table-wrap" style="max-height:280px; overflow:auto; border:1px solid var(--slate-200); border-radius:8px;">
+                      <table class="data-table">
+                        <thead><tr>${tbl.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+                        <tbody>
+                          ${tbl.rows.length === 0
+                            ? `<tr><td colspan="${Math.max(1, tbl.columns.length)}" class="empty-row">Truy vấn chạy thành công (0 dòng kết quả với dữ liệu mẫu hiện tại).</td></tr>`
+                            : tbl.rows.map(row => `<tr>${tbl.columns.map(c => `<td>${esc(row[c])}</td>`).join('')}</tr>`).join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                `).join('') : '<p class="alert-box">Bấm <strong>Chạy trực tiếp trên SQL Server</strong> để thực thi câu lệnh trên CSDL thật và xem kết quả.</p>'}
+              </div>
+            ` : '<p class="alert-box">Chọn một câu ở danh sách bên trái.</p>'}
+          </div>
+        </div>
+      </div>
+    `;
+
+    container.querySelector('#sql-f-author').onchange = (e) => { state.selectedIds.sql_author = e.target.value; renderPagePreserveFocus(); };
+    container.querySelector('#sql-f-group').onchange = (e) => { state.selectedIds.sql_group = e.target.value; renderPagePreserveFocus(); };
+    container.querySelector('#sql-f-q').oninput = (e) => { state.selectedIds.sql_q = e.target.value; renderPagePreserveFocus(); };
+    container.querySelectorAll('[data-sql-id]').forEach(tr => {
+      tr.onclick = () => { state.selectedIds.sqlItem = tr.dataset.sqlId; renderPagePreserveFocus(); };
+    });
+
+    if (selected) {
+      const jumpBtn = container.querySelector('#sql-jump-web');
+      if (jumpBtn) {
+        jumpBtn.onclick = () => {
+          state.activeMenu = selected.webMenu;
+          render();
+        };
+      }
+      container.querySelector('#sql-run-btn').onclick = async () => {
+        try {
+          const res = await api('/api/sql-catalog/run', { method: 'POST', body: JSON.stringify({ id: selected.id }) });
+          state.sqlCatalogResult = res;
+          toast(`Đã thực thi Câu ${selected.number} (${selected.author}) thành công.`, 'success');
+          renderPagePreserveFocus();
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    }
   }
 
   // --- BOOTSTRAP ---
