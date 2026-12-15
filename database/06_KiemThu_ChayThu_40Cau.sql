@@ -1,19 +1,9 @@
-/* ============================================================================
-   CHƯƠNG 3 - SCRIPT CHẠY THỬ NHANH CÁC ĐỐI TƯỢNG T-SQL (PHẦN BẢO & DƯƠNG)
-   Dùng trong SSMS khi bảo vệ để minh họa nhanh Function, Stored Procedure, Cursor.
-   (Các lệnh demo không làm hỏng dữ liệu chính; phần nào thay đổi dữ liệu đều bọc ROLLBACK)
-   ============================================================================ */
-
 USE QL_LichThucHanh_V4;
 GO
 SET ANSI_NULLS ON;
 GO
 SET QUOTED_IDENTIFIER ON;
 GO
-
--- ============================================================================
--- PHẦN A: CHẠY THỬ CÁC HÀM & THỦ TỤC CỦA VŨ NGỌC BẢO (Câu 11 – 20)
--- ============================================================================
 
 -- Bảo - Câu 16: Gợi ý phòng phù hợp cho đơn BDK003 vào ngày 2026-01-07
 EXEC dbo.sp_TimPhongPhuHopChoDangKy @MaDangKy = N'BDK003', @NgayThucHanh = '2026-01-07';
@@ -46,10 +36,6 @@ BEGIN CATCH
     SELECT N'Bảo - Câu 11 (Trigger trg_KiemTraXepLich hoạt động đúng)' AS KetQua, ERROR_MESSAGE() AS ThongBaoLoi;
 END CATCH;
 GO
-
--- ============================================================================
--- PHẦN B: CHẠY THỬ CÁC HÀM, THỦ TỤC & CON TRỎ CỦA NGUYỄN VŨ THÁI DƯƠNG (Câu 11 – 20)
--- ============================================================================
 
 -- Dương - Câu 13: Chạy Con trỏ thống kê số buổi đã học của từng phòng (xem tab Messages)
 DECLARE @MaPhong NVARCHAR(10), @TenPhong NVARCHAR(50), @SoBuoi INT;

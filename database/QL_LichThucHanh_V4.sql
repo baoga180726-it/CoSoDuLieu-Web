@@ -1,8 +1,3 @@
-/* ============================================================================
-   HỆ THỐNG QUẢN LÝ LỊCH THỰC HÀNH PHÒNG MÁY - HỌC VIỆN KỸ THUẬT QUÂN SỰ
-   Cơ sở dữ liệu chuẩn SQL Server (T-SQL) - Khớp 100% với QL_LichThucHanh_V4 & Web
-   ============================================================================ */
-
 IF DB_ID(N'QL_LichThucHanh_V4') IS NULL
 BEGIN
     CREATE DATABASE QL_LichThucHanh_V4;

@@ -88,6 +88,40 @@ const WEEKDAY_MAP = {
   'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6
 };
 
+function countSessionsInRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan) {
+  const start = parseDateFlexible(ngayBatDauStr);
+  const end = parseDateFlexible(ngayKetThucStr);
+  if (!start || !end || end.getTime() < start.getTime()) return 0;
+  const targetDow = WEEKDAY_MAP[thuTrongTuan];
+  if (typeof targetDow !== 'number') return 0;
+  const cursor = new Date(start.getTime());
+  while (cursor.getDay() !== targetDow) cursor.setDate(cursor.getDate() + 1);
+  let count = 0;
+  while (cursor.getTime() <= end.getTime() && count < 60) {
+    count++;
+    cursor.setDate(cursor.getDate() + 7);
+  }
+  return count;
+}
+
+function validateScheduleRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tongSoBuoi) {
+  const start = parseDateFlexible(ngayBatDauStr);
+  const end = parseDateFlexible(ngayKetThucStr);
+  if (!start || !end || start.getTime() > end.getTime()) return;
+  const maxBuoi = countSessionsInRange(start, end, thuTrongTuan);
+  if (maxBuoi <= 0) {
+    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày ${thuTrongTuan} nào. Vui lòng chọn lại Thứ trong tuần phù hợp!`);
+    e.statusCode = 400;
+    throw e;
+  }
+  const buoi = Number(tongSoBuoi);
+  if (!Number.isInteger(buoi) || buoi < 1 || buoi > maxBuoi) {
+    const e = new Error(`Khoảng ngày ${formatDateVN(start)} – ${formatDateVN(end)} chỉ có tối đa ${maxBuoi} buổi ${thuTrongTuan}, không thể đăng ký ${tongSoBuoi} buổi.`);
+    e.statusCode = 400;
+    throw e;
+  }
+}
+
 function generateCandidateDates(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tongSoBuoi) {
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
@@ -99,12 +133,11 @@ function generateCandidateDates(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, ton
   }
   const limitCount = Math.max(1, Number(tongSoBuoi) || 1);
   const dates = [];
-  for (let i = 0; i < limitCount && i < 30; i++) {
+  for (let i = 0; i < limitCount && i < 60; i++) {
     if (end && cursor.getTime() > end.getTime()) break;
     dates.push(new Date(cursor.getTime()));
     cursor.setDate(cursor.getDate() + 7);
   }
-  if (dates.length === 0) dates.push(new Date(start.getTime()));
   return dates;
 }
 
@@ -683,6 +716,9 @@ async function createSqlServerStore() {
       const nbd = toIsoDate(b.ngay_bat_dau);
       const nkt = toIsoDate(b.ngay_ket_thuc);
       if (!nbd || !nkt) throw new Error('Ngày bắt đầu và ngày kết thúc không hợp lệ (định dạng dd/mm/yyyy).');
+      const thuLabel = b.thu_trong_tuan || 'Thứ 2';
+      const tongSoBuoi = Number(b.tong_so_buoi || 6);
+      validateScheduleRange(nbd, nkt, thuLabel, tongSoBuoi);
 
       try {
         await pool.request()
@@ -691,10 +727,10 @@ async function createSqlServerStore() {
           .input('hk', sql.NVarChar(5), String(b.hoc_ky || '1'))
           .input('tbd', sql.Int, tietBD)
           .input('tkt', sql.Int, tietKT)
-          .input('tsb', sql.Int, Number(b.tong_so_buoi || 6))
+          .input('tsb', sql.Int, tongSoBuoi)
           .input('nbd', sql.Date, nbd)
           .input('nkt', sql.Date, nkt)
-          .input('thu', sql.Int, THU_TO_INT[b.thu_trong_tuan] || 2)
+          .input('thu', sql.Int, THU_TO_INT[thuLabel] || 2)
           .input('gv', sql.NVarChar(10), maGV)
           .input('lop', sql.NVarChar(10), maLop)
           .input('mh', sql.NVarChar(10), maMH)
@@ -729,6 +765,12 @@ async function createSqlServerStore() {
       const lopRes = await pool.request().input('tl', sql.NVarChar(50), b.ten_lop).query('SELECT TOP 1 MaLop FROM dbo.LopHoc WHERE TenLop = @tl');
       const mhRes = await pool.request().input('tm', sql.NVarChar(50), b.ten_mon_hoc).query('SELECT TOP 1 MaMonHoc FROM dbo.MonHoc WHERE TenMonHoc = @tm');
 
+      const nextNbd = b.ngay_bat_dau ? toIsoDate(b.ngay_bat_dau) : existing.NgayBatDau;
+      const nextNkt = b.ngay_ket_thuc ? toIsoDate(b.ngay_ket_thuc) : existing.NgayKetThuc;
+      const nextThuLabel = b.thu_trong_tuan || INT_TO_THU[existing.ThuTrongTuan] || 'Thứ 2';
+      const nextTsb = Number(b.tong_so_buoi || existing.TongSoBuoi);
+      validateScheduleRange(nextNbd, nextNkt, nextThuLabel, nextTsb);
+
       try {
         await pool.request()
           .input('ma', sql.NVarChar(15), id)
@@ -736,10 +778,10 @@ async function createSqlServerStore() {
           .input('hk', sql.NVarChar(5), String(b.hoc_ky || existing.HocKy))
           .input('tbd', sql.Int, tietBD)
           .input('tkt', sql.Int, tietKT)
-          .input('tsb', sql.Int, Number(b.tong_so_buoi || existing.TongSoBuoi))
-          .input('nbd', sql.Date, b.ngay_bat_dau ? toIsoDate(b.ngay_bat_dau) : existing.NgayBatDau)
-          .input('nkt', sql.Date, b.ngay_ket_thuc ? toIsoDate(b.ngay_ket_thuc) : existing.NgayKetThuc)
-          .input('thu', sql.Int, b.thu_trong_tuan ? (THU_TO_INT[b.thu_trong_tuan] || existing.ThuTrongTuan) : existing.ThuTrongTuan)
+          .input('tsb', sql.Int, nextTsb)
+          .input('nbd', sql.Date, nextNbd)
+          .input('nkt', sql.Date, nextNkt)
+          .input('thu', sql.Int, THU_TO_INT[nextThuLabel] || existing.ThuTrongTuan)
           .input('lop', sql.NVarChar(10), lopRes.recordset[0]?.MaLop || existing.MaLop)
           .input('mh', sql.NVarChar(10), mhRes.recordset[0]?.MaMonHoc || existing.MaMonHoc)
           .query(`
@@ -879,12 +921,24 @@ async function createSqlServerStore() {
       }
 
       const thuLabel = INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2';
+      const requestedBuoi = Number(b.so_buoi_can_xep || reg.TongSoBuoi);
       const dates = generateCandidateDates(
         b.ngay_bat_dau || reg.NgayBatDau,
         b.ngay_ket_thuc || reg.NgayKetThuc,
         thuLabel,
-        Number(b.so_buoi_can_xep || reg.TongSoBuoi)
+        requestedBuoi
       );
+      if (dates.length === 0) {
+        warnings.push(`Khoảng ngày đã chọn không có ngày ${thuLabel} nào để xếp lịch.`);
+        conflictFields.add('ngay_bat_dau');
+        conflictFields.add('ngay_ket_thuc');
+        conflictFields.add('thu_trong_tuan');
+      } else if (requestedBuoi > dates.length) {
+        warnings.push(`Khoảng ngày đã chọn chỉ có tối đa ${dates.length} buổi ${thuLabel}, không đủ ${requestedBuoi} buổi yêu cầu.`);
+        conflictFields.add('ngay_bat_dau');
+        conflictFields.add('ngay_ket_thuc');
+        conflictFields.add('tong_so_buoi');
+      }
 
       const conflicts = [];
       for (const d of dates) {
@@ -940,12 +994,23 @@ async function createSqlServerStore() {
       if (tietKT < tietBD) throw new Error('Khoảng tiết học không hợp lệ.');
 
       const thuLabel = INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2';
+      const requestedBuoi = Number(b.so_buoi_can_xep || reg.TongSoBuoi);
       const dates = generateCandidateDates(
         b.ngay_bat_dau || reg.NgayBatDau,
         b.ngay_ket_thuc || reg.NgayKetThuc,
         thuLabel,
-        Number(b.so_buoi_can_xep || reg.TongSoBuoi)
+        requestedBuoi
       );
+      if (dates.length === 0) {
+        const e = new Error(`Khoảng ngày đã chọn không có ngày ${thuLabel} nào để sinh lịch.`);
+        e.statusCode = 400;
+        throw e;
+      }
+      if (requestedBuoi > dates.length) {
+        const e = new Error(`Khoảng ngày đã chọn chỉ có tối đa ${dates.length} buổi ${thuLabel}, không thể sinh ${requestedBuoi} buổi.`);
+        e.statusCode = 400;
+        throw e;
+      }
 
       for (const d of dates) {
         const c = await getRoomConflict(room.MaPhong, toIsoDate(d), tietBD, tietKT);

@@ -1,8 +1,4 @@
-/* ============================================================================
-   CHƯƠNG 3 - MỤC 3.2.2: 10 CÂU LẬP TRÌNH T-SQL (Trigger, Stored Procedure, Function)
-   Thành viên thực hiện: VŨ NGỌC BẢO (Câu 11 – Câu 20)
-   Chạy toàn bộ file (F5) để biên dịch sẵn 10 đối tượng vào QL_LichThucHanh_V4.
-   ============================================================================ */
+--Chạy toàn bộ file (F5) để biên dịch sẵn 10 đối tượng vào QL_LichThucHanh_V4.
 
 USE QL_LichThucHanh_V4;
 GO
@@ -15,10 +11,8 @@ GO
 DROP TRIGGER IF EXISTS dbo.trg_LichPhong_GhiNhanSuaTrucTiep;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 11: Trigger trg_KiemTraXepLich ngăn chặn xếp lịch vào phòng bảo trì,
 -- phòng thiếu sức chứa hoặc bị trùng phòng – ngày – tiết.
--- ============================================================================
 CREATE OR ALTER TRIGGER dbo.trg_KiemTraXepLich
 ON dbo.LichPhongThucHanh
 AFTER INSERT, UPDATE
@@ -64,10 +58,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 12: Trigger trg_GhiLogThayDoiLich tự động ghi nhật ký vào
 -- LichSuThayDoiLich khi cập nhật phòng, ngày, tiết hoặc trạng thái.
--- ============================================================================
 CREATE OR ALTER TRIGGER dbo.trg_GhiLogThayDoiLich
 ON dbo.LichPhongThucHanh
 AFTER UPDATE
@@ -91,10 +83,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 13: Stored Procedure sp_PheDuyetBanDangKy kiểm tra quyền Trưởng
 -- trung tâm và tiến độ xếp buổi trước khi duyệt hoặc từ chối.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_PheDuyetBanDangKy
     @MaDangKy NVARCHAR(15),
     @MaTaiKhoanDuyet NVARCHAR(20),
@@ -131,10 +121,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 14: Stored Procedure sp_SinhLichTuDong sinh hàng loạt các buổi
 -- thực hành định kỳ hàng tuần trong một Transaction an toàn.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_SinhLichTuDong
     @MaDangKy NVARCHAR(15),
     @MaPhong NVARCHAR(10),
@@ -174,10 +162,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 15: Stored Procedure sp_DoiLichThucHanh dời một buổi thực hành
 -- chưa diễn ra sang phòng, ngày hoặc khung tiết mới.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_DoiLichThucHanh
     @MaLichPhong NVARCHAR(20),
     @MaPhongMoi NVARCHAR(10),
@@ -203,10 +189,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 16: Stored Procedure sp_TimPhongPhuHopChoDangKy gợi ý danh sách
 -- phòng trống tối ưu cho một bản đăng ký.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_TimPhongPhuHopChoDangKy
     @MaDangKy NVARCHAR(15),
     @NgayThucHanh DATE
@@ -233,10 +217,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 17: Scalar Function fn_TinhTyLeSuDungPhong tính tỷ lệ phần trăm (%)
 -- sử dụng phòng trong tháng (trên quỹ 312 tiết/tháng).
--- ============================================================================
 CREATE OR ALTER FUNCTION dbo.fn_TinhTyLeSuDungPhong (@MaPhong NVARCHAR(10), @Thang INT, @Nam INT)
 RETURNS DECIMAL(5,2)
 AS
@@ -252,10 +234,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 18: Inline Table-Valued Function fn_LichTuanGiaoVien xuất
 -- thời khóa biểu thực hành theo tuần của một giáo viên.
--- ============================================================================
 CREATE OR ALTER FUNCTION dbo.fn_LichTuanGiaoVien (@MaGiaoVien NVARCHAR(10), @TuNgay DATE, @DenNgay DATE)
 RETURNS TABLE
 AS
@@ -274,10 +254,8 @@ RETURN (
 );
 GO
 
--- ============================================================================
 -- BẢO - CÂU 19: Stored Procedure sp_ChuyenPhongKhiBaoTri chuyển toàn bộ lịch
 -- sắp tới của phòng bảo trì sang phòng thay thế.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_ChuyenPhongKhiBaoTri
     @MaPhongBaoTri NVARCHAR(10),
     @MaPhongThayThe NVARCHAR(10),
@@ -301,10 +279,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- BẢO - CÂU 20: Stored Procedure sp_BaoCaoTongHopHocKy xuất đồng thời 2 bảng
 -- báo cáo tổng hợp theo bộ môn và theo phòng thực hành.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_BaoCaoTongHopHocKy
     @NamHoc NVARCHAR(15),
     @HocKy NVARCHAR(5)

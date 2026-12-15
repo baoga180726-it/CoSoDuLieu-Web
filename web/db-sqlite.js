@@ -7,6 +7,7 @@ function formatDateTimeVN(date = new Date()) { return `${formatDateVN(date)} ${p
 
 function parseDateFlexible(str) {
   if (!str) return null;
+  if (str instanceof Date) return Number.isNaN(str.getTime()) ? null : str;
   const s = String(str).trim();
   let m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
   if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]), 12, 0, 0);
@@ -23,6 +24,40 @@ const WEEKDAY_MAP = {
   'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6
 };
 
+function countSessionsInRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan) {
+  const start = parseDateFlexible(ngayBatDauStr);
+  const end = parseDateFlexible(ngayKetThucStr);
+  if (!start || !end || end.getTime() < start.getTime()) return 0;
+  const targetDow = WEEKDAY_MAP[thuTrongTuan];
+  if (typeof targetDow !== 'number') return 0;
+  const cursor = new Date(start.getTime());
+  while (cursor.getDay() !== targetDow) cursor.setDate(cursor.getDate() + 1);
+  let count = 0;
+  while (cursor.getTime() <= end.getTime() && count < 60) {
+    count++;
+    cursor.setDate(cursor.getDate() + 7);
+  }
+  return count;
+}
+
+function validateScheduleRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tongSoBuoi) {
+  const start = parseDateFlexible(ngayBatDauStr);
+  const end = parseDateFlexible(ngayKetThucStr);
+  if (!start || !end || start.getTime() > end.getTime()) return;
+  const maxBuoi = countSessionsInRange(start, end, thuTrongTuan);
+  if (maxBuoi <= 0) {
+    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày ${thuTrongTuan} nào. Vui lòng chọn lại Thứ trong tuần phù hợp!`);
+    e.statusCode = 400;
+    throw e;
+  }
+  const buoi = Number(tongSoBuoi);
+  if (!Number.isInteger(buoi) || buoi < 1 || buoi > maxBuoi) {
+    const e = new Error(`Khoảng ngày ${formatDateVN(start)} – ${formatDateVN(end)} chỉ có tối đa ${maxBuoi} buổi ${thuTrongTuan}, không thể đăng ký ${tongSoBuoi} buổi.`);
+    e.statusCode = 400;
+    throw e;
+  }
+}
+
 function generateCandidateDates(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tongSoBuoi) {
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
@@ -34,12 +69,11 @@ function generateCandidateDates(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, ton
   }
   const limitCount = Math.max(1, Number(tongSoBuoi) || 1);
   const dates = [];
-  for (let i = 0; i < limitCount && i < 30; i++) {
+  for (let i = 0; i < limitCount && i < 60; i++) {
     if (end && cursor.getTime() > end.getTime()) break;
     dates.push(formatDateVN(cursor));
     cursor.setDate(cursor.getDate() + 7);
   }
-  if (dates.length === 0) dates.push(formatDateVN(start));
   return dates;
 }
 
@@ -325,6 +359,9 @@ function createSqliteStore() {
       const dEnd = parseDateFlexible(b.ngay_ket_thuc);
       if (!dStart || !dEnd) throw new Error('Ngày bắt đầu và ngày kết thúc không hợp lệ (dd/mm/yyyy).');
       if (dStart.getTime() > dEnd.getTime()) throw new Error('Vi phạm ràng buộc ngày: Ngày bắt đầu không được lớn hơn ngày kết thúc!');
+      const thuLabel = b.thu_trong_tuan || 'Thứ 2';
+      const tongSoBuoi = Number(b.tong_so_buoi || 6);
+      validateScheduleRange(b.ngay_bat_dau, b.ngay_ket_thuc, thuLabel, tongSoBuoi);
       db.prepare(`
         INSERT INTO ban_dang_ky (
           ma_dang_ky, nam_hoc, hoc_ky, giao_vien, ten_lop, quan_so, ten_mon_hoc,
@@ -333,8 +370,8 @@ function createSqliteStore() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'Chờ duyệt (0)', ?, '', '')
       `).run(
         ma, b.nam_hoc || '2025-2026', String(b.hoc_ky || '1'), b.giao_vien || 'Nguyễn Minh Anh',
-        b.ten_lop, quanSo, b.ten_mon_hoc, b.thu_trong_tuan || 'Thứ 2', `${tietBD} - ${tietKT}`,
-        toVNDate(b.ngay_bat_dau), toVNDate(b.ngay_ket_thuc), Number(b.tong_so_buoi || 6), formatDateVN(new Date())
+        b.ten_lop, quanSo, b.ten_mon_hoc, thuLabel, `${tietBD} - ${tietKT}`,
+        toVNDate(b.ngay_bat_dau), toVNDate(b.ngay_ket_thuc), tongSoBuoi, formatDateVN(new Date())
       );
       return ma;
     },
@@ -352,6 +389,11 @@ function createSqliteStore() {
       if (dStart && dEnd && dStart.getTime() > dEnd.getTime()) {
         throw new Error('Vi phạm ràng buộc ngày: Ngày bắt đầu không được lớn hơn ngày kết thúc!');
       }
+      const nextNbd = b.ngay_bat_dau || existing.ngay_bat_dau;
+      const nextNkt = b.ngay_ket_thuc || existing.ngay_ket_thuc;
+      const nextThu = b.thu_trong_tuan || existing.thu_trong_tuan;
+      const nextTsb = Number(b.tong_so_buoi || existing.tong_so_buoi);
+      validateScheduleRange(nextNbd, nextNkt, nextThu, nextTsb);
       const nextWorkflow = (existing.trang_thai_xu_ly === 'CHO_GV_SUA' || existing.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI')
         ? 'DA_SUA_GUI_LAI'
         : (existing.trang_thai_xu_ly || 'MOI');
@@ -363,9 +405,9 @@ function createSqliteStore() {
       `).run(
         b.nam_hoc || existing.nam_hoc, String(b.hoc_ky || existing.hoc_ky),
         b.ten_lop || existing.ten_lop, quanSo, b.ten_mon_hoc || existing.ten_mon_hoc,
-        b.thu_trong_tuan || existing.thu_trong_tuan, `${tietBD} - ${tietKT}`,
-        toVNDate(b.ngay_bat_dau || existing.ngay_bat_dau), toVNDate(b.ngay_ket_thuc || existing.ngay_ket_thuc),
-        Number(b.tong_so_buoi || existing.tong_so_buoi), nextWorkflow, id
+        nextThu, `${tietBD} - ${tietKT}`,
+        toVNDate(nextNbd), toVNDate(nextNkt),
+        nextTsb, nextWorkflow, id
       );
     },
     async deleteBanDangKy(id) {
@@ -449,7 +491,19 @@ function createSqliteStore() {
         conflictFields.add('tiet_bat_dau');
         conflictFields.add('tiet_ket_thuc');
       }
-      const dates = generateCandidateDates(b.ngay_bat_dau || reg.ngay_bat_dau, b.ngay_ket_thuc || reg.ngay_ket_thuc, reg.thu_trong_tuan, Number(b.so_buoi_can_xep || reg.tong_so_buoi));
+      const requestedBuoi = Number(b.so_buoi_can_xep || reg.tong_so_buoi);
+      const dates = generateCandidateDates(b.ngay_bat_dau || reg.ngay_bat_dau, b.ngay_ket_thuc || reg.ngay_ket_thuc, reg.thu_trong_tuan, requestedBuoi);
+      if (dates.length === 0) {
+        warnings.push(`Khoảng ngày đã chọn không có ngày ${reg.thu_trong_tuan} nào để xếp lịch.`);
+        conflictFields.add('ngay_bat_dau');
+        conflictFields.add('ngay_ket_thuc');
+        conflictFields.add('thu_trong_tuan');
+      } else if (requestedBuoi > dates.length) {
+        warnings.push(`Khoảng ngày đã chọn chỉ có tối đa ${dates.length} buổi ${reg.thu_trong_tuan}, không đủ ${requestedBuoi} buổi yêu cầu.`);
+        conflictFields.add('ngay_bat_dau');
+        conflictFields.add('ngay_ket_thuc');
+        conflictFields.add('tong_so_buoi');
+      }
       const conflicts = [];
       for (const d of dates) {
         const c = getRoomConflict(room.ma_phong, d, tietBD, tietKT);
@@ -497,7 +551,18 @@ function createSqliteStore() {
       const tietKT = Number(b.tiet_ket_thuc || 3);
       const tongTG = tietKT - tietBD + 1;
       if (tongTG <= 0) throw new Error('Khoảng tiết học không hợp lệ.');
-      const dates = generateCandidateDates(b.ngay_bat_dau || reg.ngay_bat_dau, b.ngay_ket_thuc || reg.ngay_ket_thuc, reg.thu_trong_tuan, Number(b.so_buoi_can_xep || reg.tong_so_buoi));
+      const requestedBuoi = Number(b.so_buoi_can_xep || reg.tong_so_buoi);
+      const dates = generateCandidateDates(b.ngay_bat_dau || reg.ngay_bat_dau, b.ngay_ket_thuc || reg.ngay_ket_thuc, reg.thu_trong_tuan, requestedBuoi);
+      if (dates.length === 0) {
+        const e = new Error(`Khoảng ngày đã chọn không có ngày ${reg.thu_trong_tuan} nào để sinh lịch.`);
+        e.statusCode = 400;
+        throw e;
+      }
+      if (requestedBuoi > dates.length) {
+        const e = new Error(`Khoảng ngày đã chọn chỉ có tối đa ${dates.length} buổi ${reg.thu_trong_tuan}, không thể sinh ${requestedBuoi} buổi.`);
+        e.statusCode = 400;
+        throw e;
+      }
       for (const d of dates) {
         const c = getRoomConflict(room.ma_phong, d, tietBD, tietKT);
         if (c) { const e = new Error(`Xung đột lịch vào ngày ${d} với ${c.ma_lich_phong} (${c.ten_lop}).`); e.statusCode = 409; throw e; }

@@ -207,22 +207,123 @@
   function countSessionsBetween(startStr, endStr, thuLabel) {
     const start = parseVNDate(startStr);
     const end = parseVNDate(endStr);
-    if (!start || !end) return '';
-    if (end < start) return '';
+    if (!start || !end || end < start) return null;
     const dowMap = { 'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6 };
     const targetDow = dowMap[thuLabel];
+    if (typeof targetDow !== 'number') return null;
     const cur = new Date(start.getTime());
-    if (typeof targetDow === 'number') {
-      while (cur.getDay() !== targetDow) {
-        cur.setDate(cur.getDate() + 1);
-      }
+    while (cur.getDay() !== targetDow) {
+      cur.setDate(cur.getDate() + 1);
     }
     let count = 0;
     while (cur <= end && count < 60) {
       count++;
       cur.setDate(cur.getDate() + 7);
     }
-    return count || 1;
+    return count;
+  }
+
+  function getValidWeekdaysBetween(startStr, endStr) {
+    const start = parseVNDate(startStr);
+    const end = parseVNDate(endStr);
+    if (!start || !end || end < start) return null;
+    const map = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+    const found = [];
+    const seen = new Set();
+    const cur = new Date(start.getTime());
+    for (let i = 0; i < 7 && cur <= end; i++) {
+      const label = map[cur.getDay()];
+      if (label && label !== 'Chủ nhật' && !seen.has(label)) {
+        seen.add(label);
+        found.push(label);
+      }
+      cur.setDate(cur.getDate() + 1);
+    }
+    return found;
+  }
+
+  function syncRegistrationDateControls({ tuEl, denEl, thuEl, buoiEl, hintEl, fromStart = false, keepBuoiIfValid = false, notifyInvalidRange = true }) {
+    if (!tuEl || !denEl || !thuEl || !buoiEl) return;
+    const d1 = parseVNDate(tuEl.value);
+    const d2 = parseVNDate(denEl.value);
+    const setHint = (text, isError = false) => {
+      if (!hintEl) return;
+      hintEl.textContent = text || '';
+      hintEl.style.color = isError ? 'var(--rose-600)' : 'var(--slate-500)';
+    };
+
+    const allThuOptions = Array.from(thuEl.options).filter(o => o.value);
+
+    if (d1 && d2 && d1 > d2) {
+      allThuOptions.forEach(o => { o.disabled = false; });
+      buoiEl.max = '30';
+      buoiEl.value = '';
+      setHint('Từ ngày không được lớn hơn Đến ngày!', true);
+      if (notifyInvalidRange) toast('Lưu ý: Từ ngày không được lớn hơn Đến ngày!', 'error');
+      return;
+    }
+
+    if (d1 && d2) {
+      const validList = getValidWeekdaysBetween(tuEl.value, denEl.value) || [];
+      const validSet = new Set(validList);
+      allThuOptions.forEach(o => {
+        o.disabled = !validSet.has(o.value);
+      });
+
+      if (validList.length === 0) {
+        thuEl.value = '';
+        buoiEl.value = '';
+        buoiEl.max = '1';
+        setHint('Khoảng ngày đã chọn chỉ rơi vào Chủ nhật (không có Thứ 2 – Thứ 7).', true);
+        return;
+      }
+
+      if (fromStart) {
+        const autoThu = weekdayLabelFromDate(tuEl.value);
+        thuEl.value = validSet.has(autoThu) ? autoThu : validList[0];
+      } else if (!validSet.has(thuEl.value)) {
+        thuEl.value = validList[0];
+      }
+
+      const maxBuoi = countSessionsBetween(tuEl.value, denEl.value, thuEl.value);
+      if (maxBuoi && maxBuoi > 0) {
+        buoiEl.min = '1';
+        buoiEl.max = String(maxBuoi);
+        buoiEl.value = String(maxBuoi);
+        setHint(`Hệ thống tự tính: ${maxBuoi} buổi (${thuEl.value}) trong khoảng ${tuEl.value} – ${denEl.value}.`);
+      } else {
+        buoiEl.value = '';
+        buoiEl.max = '1';
+        setHint(`Không có ngày ${thuEl.value || 'phù hợp'} trong khoảng đã chọn.`, true);
+      }
+      return;
+    }
+
+    allThuOptions.forEach(o => { o.disabled = false; });
+    buoiEl.max = '30';
+    buoiEl.value = '';
+    if (fromStart && d1) {
+      const autoThu = weekdayLabelFromDate(tuEl.value);
+      if (autoThu && autoThu !== 'Chủ nhật') thuEl.value = autoThu;
+    }
+    setHint('Chọn Từ ngày, Đến ngày và Thứ để hệ thống tự động tính số buổi.');
+  }
+
+  function validateRegistrationSchedule({ ngay_bat_dau, ngay_ket_thuc, thu_trong_tuan, tong_so_buoi }) {
+    const d1 = parseVNDate(ngay_bat_dau);
+    const d2 = parseVNDate(ngay_ket_thuc);
+    if (!d1 || !d2) return 'Vui lòng nhập Từ ngày và Đến ngày hợp lệ (dd/mm/yyyy).';
+    if (d1 > d2) return 'Vi phạm ràng buộc ngày: Từ ngày không được lớn hơn Đến ngày!';
+    if (!thu_trong_tuan) return 'Vui lòng chọn Thứ trong tuần phù hợp với khoảng ngày.';
+    const maxBuoi = countSessionsBetween(ngay_bat_dau, ngay_ket_thuc, thu_trong_tuan);
+    if (!maxBuoi || maxBuoi <= 0) {
+      return `Trong khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} không có ngày ${thu_trong_tuan} nào. Vui lòng chọn lại Thứ hoặc khoảng ngày.`;
+    }
+    const buoi = Number(tong_so_buoi);
+    if (!Number.isInteger(buoi) || buoi < 1 || buoi > maxBuoi) {
+      return `Khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} chỉ có tối đa ${maxBuoi} buổi ${thu_trong_tuan}. Vui lòng nhập Tổng số buổi từ 1 đến ${maxBuoi}.`;
+    }
+    return null;
   }
 
   function datePickerField({ id = '', name = '', value = '', disabled = false, required = false }) {
@@ -285,7 +386,7 @@
 
   async function setSession(session) {
     state.session = session;
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
     const menus = getMenuForSession(session);
     state.activeMenu = menus[0].id;
     state.selectedIds = {};
@@ -302,11 +403,62 @@
     state.showNotif = false;
     state.showForgot = false;
     state.forgotCheckResult = null;
+    sessionStorage.removeItem(SESSION_KEY);
     localStorage.removeItem(SESSION_KEY);
     render();
   }
 
-  // Focus-safe re-rendering for page content without destroying sidebar/topbar or active typing input
+  let lastRenderedMenu = null;
+
+  function captureScrollPositions(root) {
+    const winX = window.scrollX || document.documentElement.scrollLeft || 0;
+    const winY = window.scrollY || document.documentElement.scrollTop || 0;
+    const sidebar = document.querySelector('.sidebar');
+    const sidebarTop = sidebar ? sidebar.scrollTop : 0;
+    const page = root || document.getElementById('page-content');
+    const pageTop = page ? page.scrollTop : 0;
+    const pageLeft = page ? page.scrollLeft : 0;
+    const innerScrolls = [];
+    if (page) {
+      page.querySelectorAll('.table-wrap, .sql-code-box, [data-scroll-key]').forEach((el, idx) => {
+        if (el.scrollTop !== 0 || el.scrollLeft !== 0) {
+          const key = el.getAttribute('data-scroll-key') || (el.id ? `#${el.id}` : null);
+          innerScrolls.push({ key, idx, top: el.scrollTop, left: el.scrollLeft });
+        }
+      });
+    }
+    return { winX, winY, sidebarTop, pageTop, pageLeft, innerScrolls };
+  }
+
+  function restoreScrollPositions(snap, root) {
+    if (!snap) return;
+    const sidebar = document.querySelector('.sidebar');
+    if (sidebar) sidebar.scrollTop = snap.sidebarTop;
+    const page = root || document.getElementById('page-content');
+    if (page) {
+      page.scrollTop = snap.pageTop;
+      page.scrollLeft = snap.pageLeft;
+      if (snap.innerScrolls && snap.innerScrolls.length > 0) {
+        const els = page.querySelectorAll('.table-wrap, .sql-code-box, [data-scroll-key]');
+        snap.innerScrolls.forEach(item => {
+          let target = null;
+          if (item.key) {
+            target = item.key.startsWith('#')
+              ? page.querySelector(item.key)
+              : page.querySelector(`[data-scroll-key="${item.key}"]`);
+          }
+          if (!target) target = els[item.idx];
+          if (target) {
+            target.scrollTop = item.top;
+            target.scrollLeft = item.left;
+          }
+        });
+      }
+    }
+    window.scrollTo(snap.winX, snap.winY);
+  }
+
+  // Focus-safe & scroll-safe re-rendering for page content without destroying sidebar/topbar or active typing input
   function renderPagePreserveFocus() {
     const active = document.activeElement;
     const focusInfo = active && active.id
@@ -318,21 +470,26 @@
       render();
       return;
     }
+
+    const scrollSnap = captureScrollPositions(container);
     renderActivePage(state.activeMenu, container);
+    restoreScrollPositions(scrollSnap, container);
 
     if (focusInfo) {
       const target = document.getElementById(focusInfo.id);
       if (target) {
-        target.focus();
+        try { target.focus({ preventScroll: true }); } catch { target.focus(); }
         if (typeof focusInfo.start === 'number' && typeof target.setSelectionRange === 'function') {
           try { target.setSelectionRange(focusInfo.start, focusInfo.end); } catch {}
         }
+        window.scrollTo(scrollSnap.winX, scrollSnap.winY);
       }
     }
   }
 
   // --- LOGIN VIEW ---
   function renderLogin() {
+    lastRenderedMenu = null;
     const app = document.getElementById('app');
     app.innerHTML = `
       <div class="login-page">
@@ -468,6 +625,8 @@
     const menus = getMenuForSession(state.session);
     const currentMenu = menus.find(m => m.id === state.activeMenu) || menus[0];
     state.activeMenu = currentMenu.id;
+    const sameMenu = lastRenderedMenu === currentMenu.id;
+    const scrollSnap = captureScrollPositions(document.getElementById('page-content'));
 
     const notifs = (state.snapshot.notifications || []).filter(n => {
       if (n.roles && !n.roles.includes(state.session.vaiTro)) return false;
@@ -589,6 +748,14 @@
 
     const container = document.getElementById('page-content');
     renderActivePage(currentMenu.id, container);
+    if (sameMenu) {
+      restoreScrollPositions(scrollSnap, container);
+    } else {
+      const sidebar = document.querySelector('.sidebar');
+      if (sidebar && scrollSnap) sidebar.scrollTop = scrollSnap.sidebarTop;
+      window.scrollTo(0, 0);
+    }
+    lastRenderedMenu = currentMenu.id;
   }
 
   function renderActivePage(menuId, container) {
@@ -683,7 +850,7 @@
           });
           if (res.session) {
             state.session = res.session;
-            localStorage.setItem(SESSION_KEY, JSON.stringify(res.session));
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify(res.session));
           }
           state.snapshot = res.data;
           toast('Đã cập nhật thông tin cá nhân.', 'success');
@@ -753,8 +920,9 @@
               </select>
             </div>
             <div class="field">
-              <label>Tổng số buổi</label>
-              <input class="input" type="number" min="1" max="30" id="dl-so-buoi" name="tong_so_buoi" placeholder="Tự tính hoặc nhập số buổi" required />
+              <label>Tổng số buổi (tự động tính)</label>
+              <input class="input" type="number" min="1" max="60" id="dl-so-buoi" name="tong_so_buoi" placeholder="Tự động tính theo ngày & thứ" readonly required />
+              <small id="dl-buoi-hint" style="font-size:11.5px; color:var(--slate-500);">Chọn Từ ngày, Đến ngày và Thứ để hệ thống tự động tính số buổi.</small>
             </div>
             <div class="field">
               <label>Tiết bắt đầu (1 - 12)</label>
@@ -784,23 +952,18 @@
     const denNgayEl = container.querySelector('#dl-den-ngay');
     const thuEl = container.querySelector('#dl-thu');
     const soBuoiEl = container.querySelector('#dl-so-buoi');
+    const hintEl = container.querySelector('#dl-buoi-hint');
 
     const syncScheduleCalc = (fromStartDate = false) => {
-      if (fromStartDate && tuNgayEl.value) {
-        const autoThu = weekdayLabelFromDate(tuNgayEl.value);
-        if (autoThu && autoThu !== 'Chủ nhật') thuEl.value = autoThu;
-      }
-      const d1 = parseVNDate(tuNgayEl.value);
-      const d2 = parseVNDate(denNgayEl.value);
-      if (d1 && d2 && d1 > d2) {
-        soBuoiEl.value = '';
-        toast('Lưu ý: Từ ngày không được lớn hơn Đến ngày!', 'error');
-        return;
-      }
-      if (tuNgayEl.value && denNgayEl.value && thuEl.value) {
-        const cnt = countSessionsBetween(tuNgayEl.value, denNgayEl.value, thuEl.value);
-        if (cnt) soBuoiEl.value = cnt;
-      }
+      syncRegistrationDateControls({
+        tuEl: tuNgayEl,
+        denEl: denNgayEl,
+        thuEl,
+        buoiEl: soBuoiEl,
+        hintEl,
+        fromStart: fromStartDate,
+        keepBuoiIfValid: false
+      });
     };
 
     tuNgayEl.onchange = () => syncScheduleCalc(true);
@@ -817,6 +980,11 @@
     form.onsubmit = async (e) => {
       e.preventDefault();
       const payload = { ...Object.fromEntries(new FormData(form)), giao_vien: state.session.hoTen };
+      const scheduleErr = validateRegistrationSchedule(payload);
+      if (scheduleErr) {
+        toast(scheduleErr, 'error');
+        return;
+      }
       try {
         const res = await api('/api/ban-dang-ky', { method: 'POST', body: JSON.stringify(payload) });
         state.snapshot = res.data;
@@ -925,7 +1093,15 @@
               <div class="field"><label>Mã đăng ký</label><input class="input" value="${esc(selected?.ma_dang_ky || '')}" placeholder="Chọn 1 dòng bên trái..." readonly /></div>
               <div class="field"><label>Trạng thái</label><input class="input" value="${esc(selected?.trang_thai || '')}" readonly /></div>
               <div class="field"><label>Năm học</label><input class="input" name="nam_hoc" value="${esc(selected?.nam_hoc || '')}" ${!canEditSelected ? 'readonly' : ''} /></div>
-              <div class="field"><label>Học kỳ</label><input class="input" name="hoc_ky" value="${esc(selected?.hoc_ky || '')}" ${!canEditSelected ? 'readonly' : ''} /></div>
+              <div class="field">
+                <label>Học kỳ</label>
+                <select class="select" name="hoc_ky" ${!canEditSelected ? 'disabled' : ''}>
+                  <option value="">-- Chọn học kỳ --</option>
+                  <option value="1" ${String(selected?.hoc_ky || '') === '1' ? 'selected' : ''}>Học kỳ 1</option>
+                  <option value="2" ${String(selected?.hoc_ky || '') === '2' ? 'selected' : ''}>Học kỳ 2</option>
+                  <option value="3" ${String(selected?.hoc_ky || '') === '3' ? 'selected' : ''}>Học kỳ Hè</option>
+                </select>
+              </div>
               <div class="field${errCls('ten_lop')}">
                 <label>Lớp ${errMark('ten_lop')}</label>
                 <select class="select" name="ten_lop" ${!canEditSelected ? 'disabled' : ''}>
@@ -956,8 +1132,9 @@
                 </select>
               </div>
               <div class="field${errCls('tong_so_buoi')}">
-                <label>Tổng số buổi ${errMark('tong_so_buoi')}</label>
-                <input class="input" type="number" min="1" max="30" id="bdk-so-buoi" name="tong_so_buoi" value="${esc(selected?.tong_so_buoi || '')}" ${!canEditSelected ? 'readonly' : ''} />
+                <label>Tổng số buổi (tự động tính) ${errMark('tong_so_buoi')}</label>
+                <input class="input" type="number" min="1" max="60" id="bdk-so-buoi" name="tong_so_buoi" value="${esc(selected?.tong_so_buoi || '')}" readonly />
+                ${canEditSelected ? '<small id="bdk-buoi-hint" style="font-size:11.5px; color:var(--slate-500);"></small>' : ''}
               </div>
               <div class="field${errCls('tiet_bat_dau')}">
                 <label>Tiết bắt đầu ${errMark('tiet_bat_dau')}</label>
@@ -1004,31 +1181,33 @@
       const denEl = container.querySelector('#bdk-den-ngay');
       const thuEl = container.querySelector('#bdk-thu');
       const buoiEl = container.querySelector('#bdk-so-buoi');
-      const syncBdk = (fromStart = false) => {
-        if (fromStart && tuEl.value) {
-          const autoThu = weekdayLabelFromDate(tuEl.value);
-          if (autoThu && autoThu !== 'Chủ nhật') thuEl.value = autoThu;
-        }
-        const d1 = parseVNDate(tuEl.value);
-        const d2 = parseVNDate(denEl.value);
-        if (d1 && d2 && d1 > d2) {
-          buoiEl.value = '';
-          toast('Lưu ý: Từ ngày không được lớn hơn Đến ngày!', 'error');
-          return;
-        }
-        if (tuEl.value && denEl.value && thuEl.value) {
-          const cnt = countSessionsBetween(tuEl.value, denEl.value, thuEl.value);
-          if (cnt) buoiEl.value = cnt;
-        }
+      const hintEl = container.querySelector('#bdk-buoi-hint');
+      const syncBdk = (fromStart = false, keepBuoiIfValid = false, notifyInvalidRange = true) => {
+        syncRegistrationDateControls({
+          tuEl,
+          denEl,
+          thuEl,
+          buoiEl,
+          hintEl,
+          fromStart,
+          keepBuoiIfValid,
+          notifyInvalidRange
+        });
       };
-      tuEl.onchange = () => syncBdk(true);
-      denEl.onchange = () => syncBdk(false);
-      thuEl.onchange = () => syncBdk(false);
+      syncBdk(false, true, false);
+      tuEl.onchange = () => syncBdk(true, false, true);
+      denEl.onchange = () => syncBdk(false, false, true);
+      thuEl.onchange = () => syncBdk(false, false, true);
     }
 
     if (selected) {
       container.querySelector('#bdk-edit-btn').onclick = async () => {
         const fd = Object.fromEntries(new FormData(container.querySelector('#bdk-detail-form')));
+        const scheduleErr = validateRegistrationSchedule(fd);
+        if (scheduleErr) {
+          toast(scheduleErr, 'error');
+          return;
+        }
         try {
           const res = await api(`/api/ban-dang-ky/${encodeURIComponent(selected.ma_dang_ky)}`, {
             method: 'PUT',
@@ -2842,7 +3021,7 @@
       container.innerHTML = '<div class="card"><div class="card-body">Đang tải danh mục 40 câu SQL &amp; T-SQL...</div></div>';
       api('/api/sql-catalog').then(cat => {
         state.sqlCatalog = cat.items || [];
-        render();
+        renderPagePreserveFocus();
       }).catch(err => toast(err.message, 'error'));
       return;
     }
@@ -2900,7 +3079,7 @@
       <div class="split-grid">
         <div class="card">
           <div class="card-header"><h3>Danh Sách Câu Hỏi (${filtered.length})</h3></div>
-          <div class="table-wrap" style="max-height: 600px; overflow-y: auto;">
+          <div class="table-wrap" data-scroll-key="sql-list" style="max-height: 600px; overflow-y: auto;">
             <table class="data-table">
               <thead><tr><th>Câu</th><th>Thành viên</th><th>Nội dung &amp; Kỹ thuật</th></tr></thead>
               <tbody>
@@ -2935,10 +3114,10 @@
                 <div class="btn-row" style="margin-top:4px;">
                   <button type="button" class="btn btn-primary" id="sql-run-btn">Chạy trực tiếp trên SQL Server</button>
                 </div>
-                ${runRes ? (runRes.tables || []).map(tbl => `
+                ${runRes ? (runRes.tables || []).map((tbl, tIdx) => `
                   <div style="margin-top:8px;">
                     <div style="font-weight:700; color:var(--navy-900); margin-bottom:6px;">${esc(tbl.title)} (${tbl.rows.length} dòng)</div>
-                    <div class="table-wrap" style="max-height:280px; overflow:auto; border:1px solid var(--slate-200); border-radius:8px;">
+                    <div class="table-wrap" data-scroll-key="sql-result-${tIdx}" style="max-height:280px; overflow:auto; border:1px solid var(--slate-200); border-radius:8px;">
                       <table class="data-table">
                         <thead><tr>${tbl.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
                         <tbody>
@@ -2985,8 +3164,9 @@
 
   // --- BOOTSTRAP ---
   async function init() {
+    localStorage.removeItem(SESSION_KEY);
     try {
-      const saved = localStorage.getItem(SESSION_KEY);
+      const saved = sessionStorage.getItem(SESSION_KEY);
       if (saved) {
         state.session = JSON.parse(saved);
         const menus = getMenuForSession(state.session);
@@ -2994,14 +3174,14 @@
         await refreshData(state.activeMenu === 'bao-cao');
       }
     } catch {
-      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
       state.session = null;
     }
     try {
       render();
     } catch (err) {
       console.error('Render error, resetting session:', err);
-      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
       state.session = null;
       renderLogin();
     }

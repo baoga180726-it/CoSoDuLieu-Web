@@ -453,6 +453,13 @@ button, input, select, textarea {
   align-items: start;
 }
 
+@media (min-width: 1061px) {
+  .split-grid > .card:last-child {
+    position: sticky;
+    top: 76px;
+  }
+}
+
 .filter-grid {
   display: flex;
   flex-wrap: wrap;
@@ -651,6 +658,9 @@ table.data-table th {
   font-weight: 700;
   border-bottom: 2px solid var(--slate-200);
   white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 table.data-table td {

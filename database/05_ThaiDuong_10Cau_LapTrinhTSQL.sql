@@ -1,8 +1,4 @@
-/* ============================================================================
-   CHƯƠNG 3 - MỤC 3.2.4: 10 CÂU LẬP TRÌNH T-SQL (Trigger, Cursor, Stored Procedure, Function)
-   Thành viên thực hiện: NGUYỄN VŨ THÁI DƯƠNG (Câu 11 – Câu 20)
-   Chạy toàn bộ file (F5) để biên dịch các đối tượng vào QL_LichThucHanh_V4.
-   ============================================================================ */
+--Chạy toàn bộ file (F5) để biên dịch các đối tượng vào QL_LichThucHanh_V4.
 
 USE QL_LichThucHanh_V4;
 GO
@@ -11,10 +7,8 @@ GO
 SET QUOTED_IDENTIFIER ON;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 11: Trigger trg_KiemTraSoHuuTaiKhoan (AFTER INSERT, UPDATE)
 -- đảm bảo tài khoản Giáo viên/Nhân viên gắn đúng một hồ sơ sở hữu tương ứng.
--- ============================================================================
 CREATE OR ALTER TRIGGER dbo.trg_KiemTraSoHuuTaiKhoan
 ON dbo.TaiKhoan
 AFTER INSERT, UPDATE
@@ -34,10 +28,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 12: Trigger trg_XoaBanDangKy (INSTEAD OF DELETE) tự động xóa
 -- nhật ký và các buổi lịch chi tiết liên quan trước khi xóa bản đăng ký.
--- ============================================================================
 CREATE OR ALTER TRIGGER dbo.trg_XoaBanDangKy
 ON dbo.BanDangKy
 INSTEAD OF DELETE
@@ -58,10 +50,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 13: Con trỏ (CURSOR) duyệt danh sách các phòng thực hành để
 -- thống kê số buổi đã hoàn thành (TrangThai = 1) của từng phòng và in ra màn hình.
--- ============================================================================
 DECLARE @MaPhong NVARCHAR(10), @TenPhong NVARCHAR(50), @SoBuoi INT;
 
 DECLARE cur_ThongKePhong CURSOR LOCAL FAST_FORWARD FOR
@@ -84,10 +74,8 @@ CLOSE cur_ThongKePhong;
 DEALLOCATE cur_ThongKePhong;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 14: Stored Procedure sp_DangKyThucHanhAnToan kiểm tra trùng thứ
 -- và khung tiết của giáo viên trong học kỳ trước khi lưu bản đăng ký.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_DangKyThucHanhAnToan
     @MaDangKy NVARCHAR(15), @NamHoc NVARCHAR(15), @HocKy NVARCHAR(5),
     @TietBD INT, @TietKT INT, @TongSoBuoi INT,
@@ -118,10 +106,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 15: Stored Procedure sp_XacNhanHoanThanhTheoNgay xác nhận hoàn
 -- thành hàng loạt buổi học của nhân viên trực trong ngày.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_XacNhanHoanThanhTheoNgay
     @NgayXacNhan DATE,
     @MaNhanVien NVARCHAR(10)
@@ -136,10 +122,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 16: Stored Procedure sp_ThongKePhongThang (tham số OUTPUT) trả về
 -- số buổi và tổng số tiết đã sử dụng của một phòng trong tháng.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_ThongKePhongThang
     @MaPhong NVARCHAR(10),
     @Thang INT,
@@ -158,10 +142,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 17: Stored Procedure sp_TraCuuLichPhong (tham số mặc định)
 -- tra cứu lịch thực hành linh hoạt theo mã phòng và ngày.
--- ============================================================================
 CREATE OR ALTER PROCEDURE dbo.sp_TraCuuLichPhong
     @MaPhong NVARCHAR(10) = NULL,
     @NgayXem DATE = NULL
@@ -177,10 +159,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 18: Scalar Function fn_SoTietConLaiCuaDangKy tính tổng số tiết
 -- chưa diễn ra (TrangThai = 0) của một bản đăng ký.
--- ============================================================================
 CREATE OR ALTER FUNCTION dbo.fn_SoTietConLaiCuaDangKy (@MaDangKy NVARCHAR(15))
 RETURNS INT
 AS
@@ -193,10 +173,8 @@ BEGIN
 END;
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 19: Inline Table-Valued Function fn_ChiTietLichPhongTheoNgay
 -- tra cứu lịch sử dụng chi tiết của một phòng trong ngày.
--- ============================================================================
 CREATE OR ALTER FUNCTION dbo.fn_ChiTietLichPhongTheoNgay (@MaPhong NVARCHAR(10), @NgayXem DATE)
 RETURNS TABLE
 AS
@@ -211,10 +189,8 @@ RETURN (
 );
 GO
 
--- ============================================================================
 -- DƯƠNG - CÂU 20: Multi-Statement Table-Valued Function fn_ThongKeBuoiTheoPhong
 -- thống kê số buổi đã học theo mã phòng (NULL hoặc '' thì thống kê tất cả).
--- ============================================================================
 CREATE OR ALTER FUNCTION dbo.fn_ThongKeBuoiTheoPhong (@MaPhong NVARCHAR(10))
 RETURNS @BangThongKe TABLE (
     MaPhong NVARCHAR(10),
