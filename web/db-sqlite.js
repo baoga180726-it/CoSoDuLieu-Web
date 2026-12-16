@@ -23,19 +23,42 @@ function toVNDate(str) {
 const WEEKDAY_MAP = {
   'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6
 };
+const WEEKDAY_ORDER = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+
+function parseWeekdayList(input) {
+  const arr = Array.isArray(input)
+    ? input
+    : String(input || '').split(/[,;|]+/);
+  const set = new Set();
+  for (const raw of arr) {
+    const s = String(raw || '').trim();
+    if (Object.prototype.hasOwnProperty.call(WEEKDAY_MAP, s)) set.add(s);
+  }
+  return WEEKDAY_ORDER.filter(w => set.has(w));
+}
+
+function assertValidPhone10(phone, label = 'Số điện thoại') {
+  const cleaned = String(phone || '').trim();
+  if (!/^\d{10}$/.test(cleaned)) {
+    const e = new Error(`${label} phải gồm đúng 10 chữ số (0–9), không được ít hơn hoặc nhiều hơn 10 số.`);
+    e.statusCode = 400;
+    throw e;
+  }
+  return cleaned;
+}
 
 function countSessionsInRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan) {
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start || !end || end.getTime() < start.getTime()) return 0;
-  const targetDow = WEEKDAY_MAP[thuTrongTuan];
-  if (typeof targetDow !== 'number') return 0;
+  const list = parseWeekdayList(thuTrongTuan);
+  if (list.length === 0) return 0;
+  const dowSet = new Set(list.map(w => WEEKDAY_MAP[w]));
   const cursor = new Date(start.getTime());
-  while (cursor.getDay() !== targetDow) cursor.setDate(cursor.getDate() + 1);
   let count = 0;
-  while (cursor.getTime() <= end.getTime() && count < 60) {
-    count++;
-    cursor.setDate(cursor.getDate() + 7);
+  while (cursor.getTime() <= end.getTime() && count < 120) {
+    if (dowSet.has(cursor.getDay())) count++;
+    cursor.setDate(cursor.getDate() + 1);
   }
   return count;
 }
@@ -44,15 +67,22 @@ function validateScheduleRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tong
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start || !end || start.getTime() > end.getTime()) return;
-  const maxBuoi = countSessionsInRange(start, end, thuTrongTuan);
+  const list = parseWeekdayList(thuTrongTuan);
+  if (list.length === 0) {
+    const e = new Error('Vui lòng chọn ít nhất 1 Thứ trong tuần hợp lệ!');
+    e.statusCode = 400;
+    throw e;
+  }
+  const label = list.join(', ');
+  const maxBuoi = countSessionsInRange(start, end, list);
   if (maxBuoi <= 0) {
-    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày ${thuTrongTuan} nào. Vui lòng chọn lại Thứ trong tuần phù hợp!`);
+    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày nào thuộc (${label}). Vui lòng chọn lại Thứ trong tuần phù hợp!`);
     e.statusCode = 400;
     throw e;
   }
   const buoi = Number(tongSoBuoi);
   if (!Number.isInteger(buoi) || buoi < 1 || buoi > maxBuoi) {
-    const e = new Error(`Khoảng ngày ${formatDateVN(start)} – ${formatDateVN(end)} chỉ có tối đa ${maxBuoi} buổi ${thuTrongTuan}, không thể đăng ký ${tongSoBuoi} buổi.`);
+    const e = new Error(`Khoảng ngày ${formatDateVN(start)} – ${formatDateVN(end)} chỉ có tối đa ${maxBuoi} buổi (${label}), không thể đăng ký ${tongSoBuoi} buổi.`);
     e.statusCode = 400;
     throw e;
   }
@@ -62,17 +92,18 @@ function generateCandidateDates(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, ton
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start) return [];
-  const targetDow = WEEKDAY_MAP[thuTrongTuan];
-  const cursor = new Date(start.getTime());
-  if (typeof targetDow === 'number') {
-    while (cursor.getDay() !== targetDow) cursor.setDate(cursor.getDate() + 1);
-  }
+  const list = parseWeekdayList(thuTrongTuan);
+  const dowSet = new Set(list.map(w => WEEKDAY_MAP[w]));
   const limitCount = Math.max(1, Number(tongSoBuoi) || 1);
   const dates = [];
-  for (let i = 0; i < limitCount && i < 60; i++) {
+  const cursor = new Date(start.getTime());
+  const maxSpanDays = end ? Math.min(400, Math.floor((end.getTime() - start.getTime()) / 86400000) + 1) : 210;
+  for (let i = 0; i < maxSpanDays && dates.length < limitCount && dates.length < 120; i++) {
     if (end && cursor.getTime() > end.getTime()) break;
-    dates.push(formatDateVN(cursor));
-    cursor.setDate(cursor.getDate() + 7);
+    if (dowSet.size === 0 || dowSet.has(cursor.getDay())) {
+      dates.push(formatDateVN(cursor));
+    }
+    cursor.setDate(cursor.getDate() + 1);
   }
   return dates;
 }
@@ -109,6 +140,53 @@ function createSqliteStore() {
         AND (? <= tiet_ket_thuc AND ? >= tiet_bat_dau)
     `).all(maPhong, ngayVN, tietBD, tietKT);
     return rows.find(r => r.ma_lich_phong !== excludeMaLich) || null;
+  }
+
+  function resolveEmployeeActor(actor) {
+    if (!actor || actor.role !== 'NhanVien') return null;
+    let maNV = actor.maHoSo || '';
+    if (!maNV && actor.username) {
+      const tk = db.prepare('SELECT ma_nhan_vien FROM tai_khoan WHERE LOWER(ten_dang_nhap) = LOWER(?)').get(actor.username);
+      maNV = tk?.ma_nhan_vien || '';
+    }
+    if (!maNV) {
+      const e = new Error('Không xác định được hồ sơ nhân viên đang đăng nhập.');
+      e.statusCode = 403; throw e;
+    }
+    return db.prepare(`
+      SELECT n.ma_nhan_vien, n.ho_ten, n.ma_mon_hoc_phu_trach, COALESCE(m.ten_mon_hoc, '') AS ten_mon_hoc_phu_trach
+      FROM nhan_vien n LEFT JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
+      WHERE n.ma_nhan_vien = ?
+    `).get(maNV) || null;
+  }
+
+  function assertEmployeeOwnsSubject(actor, targetTenMonHoc) {
+    const emp = resolveEmployeeActor(actor);
+    if (!emp) return;
+    if (!emp.ten_mon_hoc_phu_trach) {
+      const e = new Error(`Nhân viên ${emp.ma_nhan_vien} (${emp.ho_ten}) chưa được phân công phụ trách môn học nào nên không thể thao tác.`);
+      e.statusCode = 403; throw e;
+    }
+    if (emp.ten_mon_hoc_phu_trach !== targetTenMonHoc) {
+      const e = new Error(`Bạn phụ trách môn "${emp.ten_mon_hoc_phu_trach}" (${emp.ma_mon_hoc_phu_trach}), không có quyền thao tác trên bản đăng ký / lịch thuộc môn "${targetTenMonHoc}"!`);
+      e.statusCode = 403; throw e;
+    }
+  }
+
+  function assertEmployeeSelf(actor, targetMaNV) {
+    const emp = resolveEmployeeActor(actor);
+    if (!emp) return;
+    if (emp.ma_nhan_vien !== targetMaNV) {
+      const e = new Error(`Bạn chỉ được phép xác nhận hoàn thành ca trực của chính mình (${emp.ma_nhan_vien} - ${emp.ho_ten})!`);
+      e.statusCode = 403; throw e;
+    }
+  }
+
+  function assertNotEmployee(actor, actionLabel = 'thao tác này') {
+    if (actor && actor.role === 'NhanVien') {
+      const e = new Error(`Nhân viên không có quyền thực hiện ${actionLabel} trực tiếp trên bản đăng ký của giáo viên.`);
+      e.statusCode = 403; throw e;
+    }
   }
 
   function getNotifications() {
@@ -184,7 +262,11 @@ function createSqliteStore() {
         FROM giao_vien g LEFT JOIN bo_mon b ON g.ma_bo_mon = b.ma_bo_mon
         ORDER BY g.ma_giao_vien
       `).all(),
-      nhanVien: db.prepare('SELECT * FROM nhan_vien ORDER BY ma_nhan_vien').all(),
+      nhanVien: db.prepare(`
+        SELECT n.*, COALESCE(m.ten_mon_hoc, '') AS ten_mon_hoc_phu_trach
+        FROM nhan_vien n LEFT JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
+        ORDER BY n.ma_nhan_vien
+      `).all(),
       taiKhoan: db.prepare('SELECT ma_tai_khoan, ten_dang_nhap, vai_tro, ma_nhan_vien, ma_giao_vien, ngay_tao, trang_thai FROM tai_khoan ORDER BY ma_tai_khoan').all(),
       banDangKy,
       lichPhong,
@@ -208,7 +290,11 @@ function createSqliteStore() {
       `).get(tk.ma_giao_vien);
       if (gv) { hoTen = gv.ho_ten; profile = gv; }
     } else if (tk.vai_tro === 'NhanVien' && tk.ma_nhan_vien) {
-      const nv = db.prepare('SELECT * FROM nhan_vien WHERE ma_nhan_vien = ?').get(tk.ma_nhan_vien);
+      const nv = db.prepare(`
+        SELECT n.*, COALESCE(m.ten_mon_hoc, '') AS ten_mon_hoc_phu_trach
+        FROM nhan_vien n LEFT JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
+        WHERE n.ma_nhan_vien = ?
+      `).get(tk.ma_nhan_vien);
       if (nv) { hoTen = nv.ho_ten; profile = nv; }
     } else {
       profile = {
@@ -231,10 +317,11 @@ function createSqliteStore() {
     async getAllSnapshot() { return getAllSnapshot(); },
 
     async createForgotPassword({ tenDangNhap, soDienThoai }) {
+      const phone = assertValidPhone10(soDienThoai, 'Số điện thoại liên hệ');
       const tk = findAccountByUsername(tenDangNhap);
       if (!tk) throw new Error(`Không tìm thấy tài khoản "${tenDangNhap}".`);
       db.prepare('INSERT INTO yeu_cau_quen_mk (ten_dang_nhap, so_dien_thoai, thoi_gian, trang_thai) VALUES (?, ?, ?, ?)')
-        .run(tk.ten_dang_nhap, soDienThoai, formatDateTimeVN(), 'Chờ xử lý');
+        .run(tk.ten_dang_nhap, phone, formatDateTimeVN(), 'Chờ xử lý');
     },
     async getForgotPasswordStatus({ tenDangNhap, soDienThoai }) {
       return db.prepare(`
@@ -263,12 +350,13 @@ function createSqliteStore() {
     },
 
     async updateProfile({ vaiTro, maHoSo, hoTen, ngaySinh, gioiTinh, soDienThoai, email, maBoMon }) {
+      const phone = assertValidPhone10(soDienThoai, 'Số điện thoại');
       if (vaiTro === 'GiaoVien' && maHoSo) {
         db.prepare('UPDATE giao_vien SET ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, so_dien_thoai = ?, email = ?, ma_bo_mon = ? WHERE ma_giao_vien = ?')
-          .run(hoTen, toVNDate(ngaySinh), gioiTinh, soDienThoai, email, maBoMon || 'BM01', maHoSo);
+          .run(hoTen, toVNDate(ngaySinh), gioiTinh, phone, email, maBoMon || 'BM01', maHoSo);
       } else if (vaiTro === 'NhanVien' && maHoSo) {
         db.prepare('UPDATE nhan_vien SET ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, so_dien_thoai = ?, email = ? WHERE ma_nhan_vien = ?')
-          .run(hoTen, toVNDate(ngaySinh), gioiTinh, soDienThoai, email, maHoSo);
+          .run(hoTen, toVNDate(ngaySinh), gioiTinh, phone, email, maHoSo);
       } else {
         throw new Error('Không thể cập nhật hồ sơ cho vai trò này.');
       }
@@ -332,9 +420,10 @@ function createSqliteStore() {
       } catch (err) { db.exec('ROLLBACK'); throw err; }
       return `Đã đặt phòng ${id} sang Bảo trì và chuyển ${upcoming.length} buổi sắp tới sang ${target}.`;
     },
-    async suggestRoomsForRegistration({ maDangKy, ngay }) {
+    async suggestRoomsForRegistration({ maDangKy, ngay, _actor }) {
       const reg = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(maDangKy);
       if (!reg) throw new Error('Không tìm thấy bản đăng ký.');
+      assertEmployeeOwnsSubject(_actor, reg.ten_mon_hoc);
       const ngayVN = toVNDate(ngay || reg.ngay_bat_dau);
       const m = /(\d+)\s*-\s*(\d+)/.exec(reg.tiet_mong_muon || '1 - 3');
       const tietBD = m ? Number(m[1]) : 1;
@@ -349,6 +438,7 @@ function createSqliteStore() {
     },
 
     async createBanDangKy(b) {
+      assertNotEmployee(b._actor, 'tạo mới');
       const ma = nextId('ban_dang_ky', 'ma_dang_ky', 'BDK', 3);
       const lop = db.prepare('SELECT * FROM lop_hoc WHERE ten_lop = ?').get(b.ten_lop);
       const quanSo = Number(b.quan_so || (lop ? lop.quan_so : 35));
@@ -376,6 +466,7 @@ function createSqliteStore() {
       return ma;
     },
     async updateBanDangKy(id, b) {
+      assertNotEmployee(b._actor, 'chỉnh sửa');
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
       if (!existing.trang_thai.startsWith('Chờ duyệt')) throw new Error('Chỉ được sửa bản đăng ký đang ở trạng thái Chờ duyệt.');
@@ -410,7 +501,8 @@ function createSqliteStore() {
         nextTsb, nextWorkflow, id
       );
     },
-    async deleteBanDangKy(id) {
+    async deleteBanDangKy(id, actor) {
+      assertNotEmployee(actor, 'xóa');
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
       if (!existing.trang_thai.startsWith('Đã hủy') && !existing.trang_thai.startsWith('Từ chối')) {
@@ -420,12 +512,18 @@ function createSqliteStore() {
       if (childCount > 0) throw new Error('Bản đăng ký này đã có buổi thực hành trong lịch, không thể xóa trực tiếp.');
       db.prepare('DELETE FROM ban_dang_ky WHERE ma_dang_ky = ?').run(id);
     },
-    async actionBanDangKy(id, action, reason) {
+    async actionBanDangKy(id, action, reason, actor) {
+      assertNotEmployee(actor, 'duyệt / từ chối / hủy');
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
       if (action === 'cancel') {
         db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Đã hủy (3)', trang_thai_xu_ly = 'DA_XU_LY', truong_loi = '', noi_dung_yeu_cau_sua = '' WHERE ma_dang_ky = ?").run(id);
       } else if (action === 'approve') {
+        if (existing.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI') {
+          const e = new Error('Đơn này đã được nhân viên gửi đề nghị từ chối (quá hạn / chưa khắc phục), không thể duyệt — chỉ được phép Từ chối.');
+          e.statusCode = 400;
+          throw e;
+        }
         db.prepare("UPDATE ban_dang_ky SET trang_thai = 'Đã duyệt (1)', ngay_duyet = ?, ly_do_tu_choi = '', trang_thai_xu_ly = 'DA_XU_LY', truong_loi = '', noi_dung_yeu_cau_sua = '' WHERE ma_dang_ky = ?")
           .run(formatDateVN(new Date()), id);
       } else if (action === 'reject') {
@@ -438,6 +536,7 @@ function createSqliteStore() {
     async requestRevisionBanDangKy(id, b = {}) {
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
+      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
       if (!existing.trang_thai.startsWith('Chờ duyệt')) {
         const e = new Error('Chỉ được gửi yêu cầu sửa đổi cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -453,6 +552,7 @@ function createSqliteStore() {
     async requestRejectBanDangKy(id, b = {}) {
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
+      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
       if (!existing.trang_thai.startsWith('Chờ duyệt')) {
         const e = new Error('Chỉ được gửi yêu cầu từ chối cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -472,6 +572,7 @@ function createSqliteStore() {
     async checkScheduleConflicts(b) {
       const reg = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(b.ma_dang_ky);
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
+      assertEmployeeOwnsSubject(b._actor, reg.ten_mon_hoc);
       const room = db.prepare('SELECT * FROM phong_thuc_hanh WHERE ma_phong = ?').get(b.ma_phong);
       if (!room) throw new Error('Không tìm thấy phòng thực hành.');
       const warnings = [];
@@ -536,6 +637,7 @@ function createSqliteStore() {
     async generateSchedule(b) {
       const reg = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(b.ma_dang_ky);
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
+      assertEmployeeOwnsSubject(b._actor, reg.ten_mon_hoc);
       if (reg.trang_thai.startsWith('Từ chối') || reg.trang_thai.startsWith('Đã hủy')) {
         throw new Error(`Không thể xếp lịch cho đơn đang ở trạng thái ${reg.trang_thai}.`);
       }
@@ -573,12 +675,19 @@ function createSqliteStore() {
           ma_phong, ten_lop, ten_mon_hoc, giao_vien, nhan_vien_phu_trach, trang_thai, ghi_chu
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Chưa diễn ra (0)', '')
       `);
+      const nvRow = db.prepare(`
+        SELECT n.ma_nhan_vien, n.ho_ten
+        FROM nhan_vien n JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
+        WHERE m.ten_mon_hoc = ?
+        ORDER BY n.ma_nhan_vien LIMIT 1
+      `).get(reg.ten_mon_hoc);
+      const assignedStaff = nvRow ? `${nvRow.ma_nhan_vien} - ${nvRow.ho_ten}` : (b.nhan_vien_phu_trach || 'NV001 - Nguyễn Văn An');
       const createdIds = [];
       db.exec('BEGIN');
       try {
         for (const d of dates) {
           const maLP = nextId('lich_phong_thuc_hanh', 'ma_lich_phong', 'LP', 3);
-          ins.run(maLP, reg.ma_dang_ky, d, tietBD, tietKT, tongTG, room.ma_phong, reg.ten_lop, reg.ten_mon_hoc, reg.giao_vien, b.nhan_vien_phu_trach || 'NV001 - Nguyễn Văn An');
+          ins.run(maLP, reg.ma_dang_ky, d, tietBD, tietKT, tongTG, room.ma_phong, reg.ten_lop, reg.ten_mon_hoc, reg.giao_vien, assignedStaff);
           createdIds.push(maLP);
           addAuditLog(maLP, b.nguoi_thuc_hien || 'nv1', 'Xếp lịch', '(Chưa xếp)', `${room.ma_phong} | ${d} | Tiết ${tietBD}-${tietKT}`);
         }
@@ -592,6 +701,7 @@ function createSqliteStore() {
     async updateLichStatus(id, b) {
       const existing = db.prepare('SELECT * FROM lich_phong_thuc_hanh WHERE ma_lich_phong = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
+      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
       const newStatus = b.trang_thai || existing.trang_thai;
       const newNote = b.ghi_chu !== undefined ? b.ghi_chu : existing.ghi_chu;
       db.prepare('UPDATE lich_phong_thuc_hanh SET trang_thai = ?, ghi_chu = ? WHERE ma_lich_phong = ?').run(newStatus, newNote, id);
@@ -600,6 +710,7 @@ function createSqliteStore() {
     async rescheduleLich(id, b) {
       const existing = db.prepare('SELECT * FROM lich_phong_thuc_hanh WHERE ma_lich_phong = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
+      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
       const newPhong = b.ma_phong || existing.ma_phong;
       const newNgay = toVNDate(b.ngay || existing.ngay);
       const newBD = Number(b.tiet_bat_dau || existing.tiet_bat_dau);
@@ -615,15 +726,16 @@ function createSqliteStore() {
       db.prepare(`
         UPDATE lich_phong_thuc_hanh
         SET ma_phong = ?, ngay = ?, tiet_bat_dau = ?, tiet_ket_thuc = ?, tong_thoi_gian = ?,
-            nhan_vien_phu_trach = ?, trang_thai = ?, ghi_chu = ?
+            trang_thai = ?, ghi_chu = ?
         WHERE ma_lich_phong = ?
-      `).run(newPhong, newNgay, newBD, newKT, newKT - newBD + 1, b.nhan_vien_phu_trach || existing.nhan_vien_phu_trach, b.trang_thai || existing.trang_thai, b.ghi_chu !== undefined ? b.ghi_chu : existing.ghi_chu, id);
+      `).run(newPhong, newNgay, newBD, newKT, newKT - newBD + 1, b.trang_thai || existing.trang_thai, b.ghi_chu !== undefined ? b.ghi_chu : existing.ghi_chu, id);
       addAuditLog(id, b.nguoi_thuc_hien || 'nv1', 'Dời lịch', oldDesc, newDesc);
     },
     async confirmDaySessions(b = {}) {
       const ngayVN = toVNDate(b.ngay);
       const maNV = String(b.nhan_vien_phu_trach || '').split(' - ')[0].trim();
       if (!ngayVN || !maNV) throw new Error('Vui lòng chọn Ngày và Nhân viên phụ trách.');
+      assertEmployeeSelf(b._actor, maNV);
       const rows = db.prepare("SELECT * FROM lich_phong_thuc_hanh WHERE ngay = ? AND nhan_vien_phu_trach LIKE ? AND trang_thai LIKE 'Chưa diễn ra%'")
         .all(ngayVN, `${maNV} -%`);
       const upd = db.prepare("UPDATE lich_phong_thuc_hanh SET trang_thai = 'Đã sử dụng (1)' WHERE ma_lich_phong = ?");
@@ -635,13 +747,15 @@ function createSqliteStore() {
     },
 
     async createGiaoVien(b) {
+      const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại giáo viên');
       const ma = (b.ma_giao_vien || '').trim() || nextId('giao_vien', 'ma_giao_vien', 'GV', 3);
       db.prepare('INSERT INTO giao_vien (ma_giao_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_bo_mon) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(ma, b.ho_ten.trim(), toVNDate(b.ngay_sinh), b.gioi_tinh || 'Nam', b.so_dien_thoai || '', b.email || '', b.ma_bo_mon || 'BM01');
+        .run(ma, b.ho_ten.trim(), toVNDate(b.ngay_sinh), b.gioi_tinh || 'Nam', phone, b.email || '', b.ma_bo_mon || 'BM01');
     },
     async updateGiaoVien(id, b) {
+      const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại giáo viên');
       db.prepare('UPDATE giao_vien SET ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, so_dien_thoai = ?, email = ?, ma_bo_mon = ? WHERE ma_giao_vien = ?')
-        .run(b.ho_ten, toVNDate(b.ngay_sinh), b.gioi_tinh, b.so_dien_thoai, b.email, b.ma_bo_mon, id);
+        .run(b.ho_ten, toVNDate(b.ngay_sinh), b.gioi_tinh, phone, b.email, b.ma_bo_mon, id);
     },
     async deleteGiaoVien(id) { db.prepare('DELETE FROM giao_vien WHERE ma_giao_vien = ?').run(id); },
     async createGiaoVienAccount(id) {
@@ -657,13 +771,25 @@ function createSqliteStore() {
     },
 
     async createNhanVien(b) {
+      const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại nhân viên');
       const ma = (b.ma_nhan_vien || '').trim() || nextId('nhan_vien', 'ma_nhan_vien', 'NV', 3);
-      db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(ma, b.ho_ten.trim(), toVNDate(b.ngay_sinh), b.gioi_tinh || 'Nam', b.so_dien_thoai || '', b.email || '');
+      const mh = String(b.ma_mon_hoc_phu_trach || '').trim();
+      if (mh && db.prepare('SELECT 1 FROM nhan_vien WHERE ma_mon_hoc_phu_trach = ?').get(mh)) {
+        const e = new Error('Môn học này đã có nhân viên khác phụ trách! Mỗi môn học chỉ do 1 nhân viên phụ trách.');
+        e.statusCode = 400; throw e;
+      }
+      db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_mon_hoc_phu_trach) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(ma, b.ho_ten.trim(), toVNDate(b.ngay_sinh), b.gioi_tinh || 'Nam', phone, b.email || '', mh);
     },
     async updateNhanVien(id, b) {
-      db.prepare('UPDATE nhan_vien SET ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, so_dien_thoai = ?, email = ? WHERE ma_nhan_vien = ?')
-        .run(b.ho_ten, toVNDate(b.ngay_sinh), b.gioi_tinh, b.so_dien_thoai, b.email, id);
+      const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại nhân viên');
+      const mh = String(b.ma_mon_hoc_phu_trach || '').trim();
+      if (mh && db.prepare('SELECT 1 FROM nhan_vien WHERE ma_mon_hoc_phu_trach = ? AND ma_nhan_vien <> ?').get(mh, id)) {
+        const e = new Error('Môn học này đã có nhân viên khác phụ trách! Mỗi môn học chỉ do 1 nhân viên phụ trách.');
+        e.statusCode = 400; throw e;
+      }
+      db.prepare('UPDATE nhan_vien SET ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, so_dien_thoai = ?, email = ?, ma_mon_hoc_phu_trach = ? WHERE ma_nhan_vien = ?')
+        .run(b.ho_ten, toVNDate(b.ngay_sinh), b.gioi_tinh, phone, b.email, mh, id);
     },
     async deleteNhanVien(id) { db.prepare('DELETE FROM nhan_vien WHERE ma_nhan_vien = ?').run(id); },
     async createNhanVienAccount(id) {
@@ -717,13 +843,15 @@ function createSqliteStore() {
     async deleteBoMon(id) { db.prepare('DELETE FROM bo_mon WHERE ma_bo_mon = ?').run(id); },
 
     async createLopHoc(b) {
+      const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại lớp');
       const ma = (b.ma_lop || '').trim() || nextId('lop_hoc', 'ma_lop', 'L', 3);
       db.prepare('INSERT INTO lop_hoc (ma_lop, ten_lop, quan_so, lop_truong, so_dien_thoai) VALUES (?, ?, ?, ?, ?)')
-        .run(ma, b.ten_lop, Number(b.quan_so || 40), b.lop_truong || '', b.so_dien_thoai || '');
+        .run(ma, b.ten_lop, Number(b.quan_so || 40), b.lop_truong || '', phone);
     },
     async updateLopHoc(id, b) {
+      const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại lớp');
       db.prepare('UPDATE lop_hoc SET ten_lop = ?, quan_so = ?, lop_truong = ?, so_dien_thoai = ? WHERE ma_lop = ?')
-        .run(b.ten_lop, Number(b.quan_so || 40), b.lop_truong || '', b.so_dien_thoai || '', id);
+        .run(b.ten_lop, Number(b.quan_so || 40), b.lop_truong || '', phone, id);
     },
     async deleteLopHoc(id) { db.prepare('DELETE FROM lop_hoc WHERE ma_lop = ?').run(id); },
 

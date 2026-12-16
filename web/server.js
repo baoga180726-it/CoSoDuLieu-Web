@@ -76,6 +76,11 @@ function readJsonBody(req) {
 
 async function handleApi(req, res, pathname, searchParams) {
   const method = req.method.toUpperCase();
+  const actor = {
+    username: String(req.headers['x-actor-username'] || '').trim(),
+    role: String(req.headers['x-actor-role'] || '').trim(),
+    maHoSo: String(req.headers['x-actor-mahoso'] || '').trim()
+  };
 
   try {
     if (pathname === '/api/health' && method === 'GET') {
@@ -171,31 +176,31 @@ async function handleApi(req, res, pathname, searchParams) {
 
     // --- BẢN ĐĂNG KÝ ---
     if (pathname === '/api/ban-dang-ky' && method === 'POST') {
-      const ma = await store.createBanDangKy(await readJsonBody(req));
+      const ma = await store.createBanDangKy({ ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 201, { ok: true, ma_dang_ky: ma, data: await store.getAllSnapshot() });
     }
     if (pathname.startsWith('/api/ban-dang-ky/') && method === 'PUT') {
-      await store.updateBanDangKy(decodeURIComponent(pathname.split('/').pop()), await readJsonBody(req));
+      await store.updateBanDangKy(decodeURIComponent(pathname.split('/').pop()), { ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
     if (pathname.startsWith('/api/ban-dang-ky/') && method === 'DELETE') {
-      await store.deleteBanDangKy(decodeURIComponent(pathname.split('/').pop()));
+      await store.deleteBanDangKy(decodeURIComponent(pathname.split('/').pop()), actor);
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
     if (pathname.match(/^\/api\/ban-dang-ky\/[^/]+\/(cancel|approve|reject)$/) && method === 'POST') {
       const parts = pathname.split('/');
       const b = await readJsonBody(req);
-      await store.actionBanDangKy(decodeURIComponent(parts[3]), parts[4], b.ly_do_tu_choi);
+      await store.actionBanDangKy(decodeURIComponent(parts[3]), parts[4], b.ly_do_tu_choi, actor);
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
     if (pathname.match(/^\/api\/ban-dang-ky\/[^/]+\/request-revision$/) && method === 'POST') {
       const id = decodeURIComponent(pathname.split('/')[3]);
-      await store.requestRevisionBanDangKy(id, await readJsonBody(req));
+      await store.requestRevisionBanDangKy(id, { ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
     if (pathname.match(/^\/api\/ban-dang-ky\/[^/]+\/request-reject$/) && method === 'POST') {
       const id = decodeURIComponent(pathname.split('/')[3]);
-      await store.requestRejectBanDangKy(id, await readJsonBody(req));
+      await store.requestRejectBanDangKy(id, { ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
 
@@ -203,30 +208,31 @@ async function handleApi(req, res, pathname, searchParams) {
     if (pathname === '/api/xep-lich/suggest-rooms' && method === 'GET') {
       const result = await store.suggestRoomsForRegistration({
         maDangKy: searchParams.get('maDangKy') || '',
-        ngay: searchParams.get('ngay') || ''
+        ngay: searchParams.get('ngay') || '',
+        _actor: actor
       });
       return sendJson(res, 200, { ok: true, ...result });
     }
     if (pathname === '/api/xep-lich/check' && method === 'POST') {
-      const resCheck = await store.checkScheduleConflicts(await readJsonBody(req));
+      const resCheck = await store.checkScheduleConflicts({ ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 200, { ok: true, ...resCheck });
     }
     if (pathname === '/api/xep-lich/generate' && method === 'POST') {
-      const createdIds = await store.generateSchedule(await readJsonBody(req));
+      const createdIds = await store.generateSchedule({ ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 201, { ok: true, createdIds, data: await store.getAllSnapshot() });
     }
 
     // --- LỊCH PHÒNG ---
     if (pathname === '/api/lich-phong/confirm-day' && method === 'POST') {
-      const result = await store.confirmDaySessions(await readJsonBody(req));
+      const result = await store.confirmDaySessions({ ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 200, { ok: true, ...result, data: await store.getAllSnapshot() });
     }
     if (pathname.match(/^\/api\/lich-phong\/[^/]+\/status$/) && method === 'PUT') {
-      await store.updateLichStatus(decodeURIComponent(pathname.split('/')[3]), await readJsonBody(req));
+      await store.updateLichStatus(decodeURIComponent(pathname.split('/')[3]), { ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
     if (pathname.match(/^\/api\/lich-phong\/[^/]+\/reschedule$/) && method === 'PUT') {
-      await store.rescheduleLich(decodeURIComponent(pathname.split('/')[3]), await readJsonBody(req));
+      await store.rescheduleLich(decodeURIComponent(pathname.split('/')[3]), { ...(await readJsonBody(req)), _actor: actor });
       return sendJson(res, 200, { ok: true, data: await store.getAllSnapshot() });
     }
 

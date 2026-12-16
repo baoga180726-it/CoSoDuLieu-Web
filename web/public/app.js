@@ -69,8 +69,13 @@
   }
 
   async function api(url, options = {}) {
+    const actorHeaders = state.session ? {
+      'X-Actor-Username': state.session.tenDangNhap || '',
+      'X-Actor-Role': state.session.vaiTro || '',
+      'X-Actor-MaHoSo': state.session.maHoSo || ''
+    } : {};
     const res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      headers: { 'Content-Type': 'application/json', ...actorHeaders, ...(options.headers || {}) },
       ...options
     });
     const payload = await res.json().catch(() => ({ ok: false, error: 'Phản hồi máy chủ không hợp lệ.' }));
@@ -82,6 +87,47 @@
 
   function mtaLogoImg(size = 54) {
     return `<img src="/logo-mta.webp" alt="Logo Học viện Kỹ thuật Quân sự" class="logo-mta" style="width:${size}px;height:${size}px;" />`;
+  }
+
+  const VN_WEEKDAYS = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+
+  function todayVN(now = new Date()) {
+    const dd = String(now.getDate()).padStart(2, '0');
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    return `${dd}/${mm}/${now.getFullYear()}`;
+  }
+
+  function formatLiveClock(now = new Date()) {
+    const thu = VN_WEEKDAYS[now.getDay()];
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mi = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    return `${thu}, ${todayVN(now)} • ${hh}:${mi}:${ss}`;
+  }
+
+  function getStaffForSubject(tenMonHoc, maMonHoc = '') {
+    const list = state.snapshot?.nhanVien || [];
+    const found = list.find(nv =>
+      (maMonHoc && nv.ma_mon_hoc_phu_trach === maMonHoc) ||
+      (tenMonHoc && nv.ten_mon_hoc_phu_trach === tenMonHoc)
+    );
+    if (found) return `${found.ma_nhan_vien} - ${found.ho_ten}`;
+    return list[0] ? `${list[0].ma_nhan_vien} - ${list[0].ho_ten}` : 'Chưa phân công';
+  }
+
+  function getCurrentEmployeeSubject() {
+    if (!state.session || state.session.vaiTro !== 'NhanVien') return null;
+    const me = (state.snapshot?.nhanVien || []).find(nv => nv.ma_nhan_vien === state.session.maHoSo);
+    return {
+      ma: me?.ma_mon_hoc_phu_trach || state.session.profile?.ma_mon_hoc_phu_trach || '',
+      ten: me?.ten_mon_hoc_phu_trach || state.session.profile?.ten_mon_hoc_phu_trach || ''
+    };
+  }
+
+  function canEmployeeActOnSubject(tenMonHoc) {
+    if (!state.session || state.session.vaiTro !== 'NhanVien') return true;
+    const sub = getCurrentEmployeeSubject();
+    return Boolean(sub && sub.ten && sub.ten === tenMonHoc);
   }
 
   const ICONS = {
@@ -204,21 +250,37 @@
     return map[d.getDay()] || '';
   }
 
-  function countSessionsBetween(startStr, endStr, thuLabel) {
+  const WEEKDAY_CHOICES = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+
+  function parseWeekdayList(input) {
+    const arr = Array.isArray(input)
+      ? input
+      : String(input || '').split(/[,;|]+/);
+    const set = new Set(arr.map(s => String(s || '').trim()).filter(s => WEEKDAY_CHOICES.includes(s)));
+    return WEEKDAY_CHOICES.filter(w => set.has(w));
+  }
+
+  function validatePhone10(val, label = 'Số điện thoại') {
+    const s = String(val || '').trim();
+    if (!/^\d{10}$/.test(s)) {
+      return `${label} phải gồm đúng 10 chữ số (0–9), không được ít hơn hoặc nhiều hơn 10 số.`;
+    }
+    return null;
+  }
+
+  function countSessionsBetween(startStr, endStr, thuInput) {
     const start = parseVNDate(startStr);
     const end = parseVNDate(endStr);
     if (!start || !end || end < start) return null;
+    const list = parseWeekdayList(thuInput);
+    if (list.length === 0) return 0;
     const dowMap = { 'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6 };
-    const targetDow = dowMap[thuLabel];
-    if (typeof targetDow !== 'number') return null;
+    const dowSet = new Set(list.map(w => dowMap[w]));
     const cur = new Date(start.getTime());
-    while (cur.getDay() !== targetDow) {
-      cur.setDate(cur.getDate() + 1);
-    }
     let count = 0;
-    while (cur <= end && count < 60) {
-      count++;
-      cur.setDate(cur.getDate() + 7);
+    while (cur <= end && count < 120) {
+      if (dowSet.has(cur.getDay())) count++;
+      cur.setDate(cur.getDate() + 1);
     }
     return count;
   }
@@ -242,8 +304,31 @@
     return found;
   }
 
-  function syncRegistrationDateControls({ tuEl, denEl, thuEl, buoiEl, hintEl, fromStart = false, keepBuoiIfValid = false, notifyInvalidRange = true }) {
-    if (!tuEl || !denEl || !thuEl || !buoiEl) return;
+  function weekdayCheckboxesField({ idPrefix, name = 'thu_trong_tuan', selectedValue = '', disabled = false }) {
+    const selectedSet = new Set(parseWeekdayList(selectedValue));
+    const initVal = WEEKDAY_CHOICES.filter(w => selectedSet.has(w)).join(', ');
+    return `
+      <input type="hidden" id="${esc(idPrefix)}" name="${esc(name)}" value="${esc(initVal)}" />
+      <div class="weekday-group" id="${esc(idPrefix)}-group">
+        ${WEEKDAY_CHOICES.map(d => {
+          const isChecked = selectedSet.has(d);
+          const cls = `weekday-chip${isChecked ? ' checked' : ''}${disabled ? ' disabled' : ''}`;
+          return `
+            <label class="${cls}" data-thu="${esc(d)}">
+              <input type="checkbox" value="${esc(d)}" ${isChecked ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+              <span>${esc(d)}</span>
+            </label>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  function syncRegistrationDateControls({
+    tuEl, denEl, thuGroupEl, thuHiddenEl, buoiEl, hintEl,
+    fromStart = false, fromCheckbox = false, notifyInvalidRange = true
+  }) {
+    if (!tuEl || !denEl || !thuGroupEl || !thuHiddenEl || !buoiEl) return;
     const d1 = parseVNDate(tuEl.value);
     const d2 = parseVNDate(denEl.value);
     const setHint = (text, isError = false) => {
@@ -252,11 +337,28 @@
       hintEl.style.color = isError ? 'var(--rose-600)' : 'var(--slate-500)';
     };
 
-    const allThuOptions = Array.from(thuEl.options).filter(o => o.value);
+    const chips = Array.from(thuGroupEl.querySelectorAll('.weekday-chip'));
+    const syncChipClasses = () => {
+      const checkedList = [];
+      chips.forEach(chip => {
+        const cb = chip.querySelector('input[type="checkbox"]');
+        if (!cb) return;
+        chip.classList.toggle('disabled', cb.disabled);
+        chip.classList.toggle('checked', !cb.disabled && cb.checked);
+        if (!cb.disabled && cb.checked) checkedList.push(cb.value);
+      });
+      const ordered = WEEKDAY_CHOICES.filter(w => checkedList.includes(w));
+      thuHiddenEl.value = ordered.join(', ');
+      return ordered;
+    };
 
     if (d1 && d2 && d1 > d2) {
-      allThuOptions.forEach(o => { o.disabled = false; });
-      buoiEl.max = '30';
+      chips.forEach(chip => {
+        const cb = chip.querySelector('input[type="checkbox"]');
+        if (cb) { cb.disabled = false; }
+      });
+      syncChipClasses();
+      buoiEl.max = '120';
       buoiEl.value = '';
       setHint('Từ ngày không được lớn hơn Đến ngày!', true);
       if (notifyInvalidRange) toast('Lưu ý: Từ ngày không được lớn hơn Đến ngày!', 'error');
@@ -266,47 +368,73 @@
     if (d1 && d2) {
       const validList = getValidWeekdaysBetween(tuEl.value, denEl.value) || [];
       const validSet = new Set(validList);
-      allThuOptions.forEach(o => {
-        o.disabled = !validSet.has(o.value);
+
+      chips.forEach(chip => {
+        const cb = chip.querySelector('input[type="checkbox"]');
+        if (!cb) return;
+        const ok = validSet.has(cb.value);
+        cb.disabled = !ok;
+        if (!ok) cb.checked = false;
       });
 
       if (validList.length === 0) {
-        thuEl.value = '';
+        syncChipClasses();
         buoiEl.value = '';
         buoiEl.max = '1';
         setHint('Khoảng ngày đã chọn chỉ rơi vào Chủ nhật (không có Thứ 2 – Thứ 7).', true);
         return;
       }
 
-      if (fromStart) {
-        const autoThu = weekdayLabelFromDate(tuEl.value);
-        thuEl.value = validSet.has(autoThu) ? autoThu : validList[0];
-      } else if (!validSet.has(thuEl.value)) {
-        thuEl.value = validList[0];
+      if (!fromCheckbox) {
+        let currentChecked = syncChipClasses();
+        if (currentChecked.length === 0) {
+          const autoThu = weekdayLabelFromDate(tuEl.value);
+          const pick = validSet.has(autoThu) ? autoThu : validList[0];
+          const targetCb = thuGroupEl.querySelector(`input[value="${pick}"]`);
+          if (targetCb && !targetCb.disabled) targetCb.checked = true;
+        }
       }
 
-      const maxBuoi = countSessionsBetween(tuEl.value, denEl.value, thuEl.value);
+      const selectedList = syncChipClasses();
+      if (selectedList.length === 0) {
+        buoiEl.value = '';
+        buoiEl.max = '120';
+        setHint('Vui lòng tick chọn ít nhất 1 Thứ trong tuần (các thứ không có trong khoảng ngày đã bị khóa).', true);
+        return;
+      }
+
+      const maxBuoi = countSessionsBetween(tuEl.value, denEl.value, selectedList);
       if (maxBuoi && maxBuoi > 0) {
         buoiEl.min = '1';
         buoiEl.max = String(maxBuoi);
         buoiEl.value = String(maxBuoi);
-        setHint(`Hệ thống tự tính: ${maxBuoi} buổi (${thuEl.value}) trong khoảng ${tuEl.value} – ${denEl.value}.`);
+        setHint(`Hệ thống tự tính: ${maxBuoi} buổi (${selectedList.join(', ')}) trong khoảng ${tuEl.value} – ${denEl.value}.`);
       } else {
         buoiEl.value = '';
         buoiEl.max = '1';
-        setHint(`Không có ngày ${thuEl.value || 'phù hợp'} trong khoảng đã chọn.`, true);
+        setHint('Không có buổi nào phù hợp trong khoảng ngày đã chọn.', true);
       }
       return;
     }
 
-    allThuOptions.forEach(o => { o.disabled = false; });
-    buoiEl.max = '30';
-    buoiEl.value = '';
-    if (fromStart && d1) {
-      const autoThu = weekdayLabelFromDate(tuEl.value);
-      if (autoThu && autoThu !== 'Chủ nhật') thuEl.value = autoThu;
+    chips.forEach(chip => {
+      const cb = chip.querySelector('input[type="checkbox"]');
+      if (cb) cb.disabled = false;
+    });
+    if (fromStart && d1 && !fromCheckbox) {
+      const curChecked = syncChipClasses();
+      if (curChecked.length === 0) {
+        const autoThu = weekdayLabelFromDate(tuEl.value);
+        if (autoThu && autoThu !== 'Chủ nhật') {
+          const targetCb = thuGroupEl.querySelector(`input[value="${autoThu}"]`);
+          if (targetCb) targetCb.checked = true;
+        }
+      }
     }
-    setHint('Chọn Từ ngày, Đến ngày và Thứ để hệ thống tự động tính số buổi.');
+    syncChipClasses();
+    buoiEl.max = '120';
+    buoiEl.value = '';
+    setHint('Chọn Từ ngày, Đến ngày và tick chọn các Thứ để hệ thống tự tính số buổi.');
   }
 
   function validateRegistrationSchedule({ ngay_bat_dau, ngay_ket_thuc, thu_trong_tuan, tong_so_buoi }) {
@@ -314,14 +442,15 @@
     const d2 = parseVNDate(ngay_ket_thuc);
     if (!d1 || !d2) return 'Vui lòng nhập Từ ngày và Đến ngày hợp lệ (dd/mm/yyyy).';
     if (d1 > d2) return 'Vi phạm ràng buộc ngày: Từ ngày không được lớn hơn Đến ngày!';
-    if (!thu_trong_tuan) return 'Vui lòng chọn Thứ trong tuần phù hợp với khoảng ngày.';
-    const maxBuoi = countSessionsBetween(ngay_bat_dau, ngay_ket_thuc, thu_trong_tuan);
+    const list = parseWeekdayList(thu_trong_tuan);
+    if (list.length === 0) return 'Vui lòng tick chọn ít nhất 1 Thứ trong tuần phù hợp với khoảng ngày.';
+    const maxBuoi = countSessionsBetween(ngay_bat_dau, ngay_ket_thuc, list);
     if (!maxBuoi || maxBuoi <= 0) {
-      return `Trong khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} không có ngày ${thu_trong_tuan} nào. Vui lòng chọn lại Thứ hoặc khoảng ngày.`;
+      return `Trong khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} không có ngày nào thuộc (${list.join(', ')}). Vui lòng chọn lại Thứ hoặc khoảng ngày.`;
     }
     const buoi = Number(tong_so_buoi);
     if (!Number.isInteger(buoi) || buoi < 1 || buoi > maxBuoi) {
-      return `Khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} chỉ có tối đa ${maxBuoi} buổi ${thu_trong_tuan}. Vui lòng nhập Tổng số buổi từ 1 đến ${maxBuoi}.`;
+      return `Khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} có đúng ${maxBuoi} buổi (${list.join(', ')}). Vui lòng kiểm tra lại Tổng số buổi.`;
     }
     return null;
   }
@@ -514,8 +643,8 @@
                   <input class="input" id="forgot-user" name="tenDangNhap" placeholder="Nhập tên đăng nhập (vd: gv1, nv1)" required />
                 </div>
                 <div class="field form-span-2">
-                  <label>Số điện thoại</label>
-                  <input class="input" id="forgot-phone" name="soDienThoai" placeholder="Nhập số điện thoại liên hệ" required />
+                  <label>Số điện thoại liên hệ (đúng 10 chữ số)</label>
+                  <input class="input" id="forgot-phone" name="soDienThoai" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="Nhập đúng 10 chữ số (vd: 0905000001)" required />
                 </div>
                 <div class="btn-row form-span-2">
                   <button type="submit" class="btn btn-primary">Gửi yêu cầu</button>
@@ -564,6 +693,8 @@
       app.querySelector('#forgot-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target));
+        const phoneErr = validatePhone10(fd.soDienThoai, 'Số điện thoại liên hệ');
+        if (phoneErr) { toast(phoneErr, 'error'); return; }
         try {
           const res = await api('/api/forgot-password', {
             method: 'POST',
@@ -650,7 +781,7 @@
             <div class="user-avatar">${esc(initials)}</div>
             <div class="user-meta">
               <div class="name">${esc(state.session.hoTen)}</div>
-              <div class="role">${esc(roleLabel(state.session.vaiTro))}</div>
+              <div class="role">${esc(roleLabel(state.session.vaiTro))}${state.session.vaiTro === 'NhanVien' && getCurrentEmployeeSubject()?.ten ? ` • ${esc(getCurrentEmployeeSubject().ten)}` : ''}</div>
             </div>
           </div>
           <nav class="sidebar-nav">
@@ -673,6 +804,7 @@
               </div>
             </div>
             <div class="topbar-actions">
+              <div class="live-clock" id="live-clock" title="Ngày giờ hiện tại của hệ thống">🕒 ${esc(formatLiveClock())}</div>
               <div class="notif-wrapper">
                 <button type="button" class="icon-btn" id="notif-btn">
                   🔔 <span class="notif-dot">${notifs.length}</span>
@@ -818,7 +950,7 @@
                   <option value="Nữ" ${p.gioi_tinh === 'Nữ' ? 'selected' : ''}>Nữ</option>
                 </select>
               </div>
-              <div class="field"><label>Số điện thoại</label><input class="input" name="soDienThoai" value="${esc(p.so_dien_thoai || '')}" /></div>
+              <div class="field"><label>Số điện thoại (đúng 10 số)</label><input class="input" name="soDienThoai" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="Đúng 10 chữ số" value="${esc(p.so_dien_thoai || '')}" required /></div>
               <div class="field"><label>Email</label><input class="input" name="email" value="${esc(p.email || '')}" /></div>
               ${isGV ? `
                 <div class="field form-span-2">
@@ -827,7 +959,12 @@
                     ${state.snapshot.boMon.map(b => `<option value="${esc(b.ma_bo_mon)}" ${p.ma_bo_mon === b.ma_bo_mon ? 'selected' : ''}>${esc(b.ten_bo_mon)}</option>`).join('')}
                   </select>
                 </div>
-              ` : ''}
+              ` : `
+                <div class="field form-span-2">
+                  <label>Môn học phụ trách</label>
+                  <input class="input" value="${esc(p.ma_mon_hoc_phu_trach ? `${p.ma_mon_hoc_phu_trach} - ${p.ten_mon_hoc_phu_trach}` : 'Chưa phân công')}" readonly />
+                </div>
+              `}
             `}
             <div class="btn-row form-span-2">
               ${!isAdmin ? '<button type="submit" class="btn btn-primary">Cập nhật thông tin</button>' : ''}
@@ -843,6 +980,8 @@
       container.querySelector('#hoso-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target));
+        const phoneErr = validatePhone10(fd.soDienThoai, 'Số điện thoại liên hệ');
+        if (phoneErr) { toast(phoneErr, 'error'); return; }
         try {
           const res = await api('/api/profile', {
             method: 'PUT',
@@ -912,17 +1051,14 @@
               <label>Đến ngày (dd/mm/yyyy)</label>
               ${datePickerField({ id: 'dl-den-ngay', name: 'ngay_ket_thuc', required: true })}
             </div>
-            <div class="field">
-              <label>Thứ trong tuần</label>
-              <select class="select" id="dl-thu" name="thu_trong_tuan" required>
-                <option value="">-- Chọn thứ --</option>
-                ${['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'].map(d => `<option value="${d}">${d}</option>`).join('')}
-              </select>
+            <div class="field form-span-2">
+              <label>Thứ trong tuần (tick chọn 1 hoặc nhiều thứ)</label>
+              ${weekdayCheckboxesField({ idPrefix: 'dl-thu', name: 'thu_trong_tuan' })}
             </div>
-            <div class="field">
+            <div class="field form-span-2">
               <label>Tổng số buổi (tự động tính)</label>
-              <input class="input" type="number" min="1" max="60" id="dl-so-buoi" name="tong_so_buoi" placeholder="Tự động tính theo ngày & thứ" readonly required />
-              <small id="dl-buoi-hint" style="font-size:11.5px; color:var(--slate-500);">Chọn Từ ngày, Đến ngày và Thứ để hệ thống tự động tính số buổi.</small>
+              <input class="input" type="number" min="1" max="120" id="dl-so-buoi" name="tong_so_buoi" placeholder="Tự động tính theo ngày & các thứ đã chọn" readonly required />
+              <small id="dl-buoi-hint" style="font-size:11.5px; color:var(--slate-500);">Chọn Từ ngày, Đến ngày và tick chọn các Thứ để hệ thống tự tính số buổi.</small>
             </div>
             <div class="field">
               <label>Tiết bắt đầu (1 - 12)</label>
@@ -950,25 +1086,29 @@
     const form = container.querySelector('#dl-form');
     const tuNgayEl = container.querySelector('#dl-tu-ngay');
     const denNgayEl = container.querySelector('#dl-den-ngay');
-    const thuEl = container.querySelector('#dl-thu');
+    const thuHiddenEl = container.querySelector('#dl-thu');
+    const thuGroupEl = container.querySelector('#dl-thu-group');
     const soBuoiEl = container.querySelector('#dl-so-buoi');
     const hintEl = container.querySelector('#dl-buoi-hint');
 
-    const syncScheduleCalc = (fromStartDate = false) => {
+    const syncScheduleCalc = ({ fromStart = false, fromCheckbox = false } = {}) => {
       syncRegistrationDateControls({
         tuEl: tuNgayEl,
         denEl: denNgayEl,
-        thuEl,
+        thuGroupEl,
+        thuHiddenEl,
         buoiEl: soBuoiEl,
         hintEl,
-        fromStart: fromStartDate,
-        keepBuoiIfValid: false
+        fromStart,
+        fromCheckbox
       });
     };
 
-    tuNgayEl.onchange = () => syncScheduleCalc(true);
-    denNgayEl.onchange = () => syncScheduleCalc(false);
-    thuEl.onchange = () => syncScheduleCalc(false);
+    tuNgayEl.onchange = () => syncScheduleCalc({ fromStart: true });
+    denNgayEl.onchange = () => syncScheduleCalc({ fromStart: false });
+    thuGroupEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+      cb.onchange = () => syncScheduleCalc({ fromCheckbox: true });
+    });
 
     container.querySelector('#dl-reset-btn').onclick = () => {
       form.reset();
@@ -1124,16 +1264,13 @@
                 <label>Đến ngày (dd/mm/yyyy) ${errMark('ngay_ket_thuc')}</label>
                 ${datePickerField({ id: 'bdk-den-ngay', name: 'ngay_ket_thuc', value: selected?.ngay_ket_thuc || '', disabled: !canEditSelected })}
               </div>
-              <div class="field${errCls('thu_trong_tuan')}">
-                <label>Thứ trong tuần ${errMark('thu_trong_tuan')}</label>
-                <select class="select" id="bdk-thu" name="thu_trong_tuan" ${!canEditSelected ? 'disabled' : ''}>
-                  <option value="">-- Chọn thứ --</option>
-                  ${['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'].map(d => `<option value="${d}" ${selected?.thu_trong_tuan === d ? 'selected' : ''}>${d}</option>`).join('')}
-                </select>
+              <div class="field form-span-2${errCls('thu_trong_tuan')}">
+                <label>Thứ trong tuần (tick chọn 1 hoặc nhiều thứ) ${errMark('thu_trong_tuan')}</label>
+                ${weekdayCheckboxesField({ idPrefix: 'bdk-thu', name: 'thu_trong_tuan', selectedValue: selected?.thu_trong_tuan || '', disabled: !canEditSelected })}
               </div>
-              <div class="field${errCls('tong_so_buoi')}">
+              <div class="field form-span-2${errCls('tong_so_buoi')}">
                 <label>Tổng số buổi (tự động tính) ${errMark('tong_so_buoi')}</label>
-                <input class="input" type="number" min="1" max="60" id="bdk-so-buoi" name="tong_so_buoi" value="${esc(selected?.tong_so_buoi || '')}" readonly />
+                <input class="input" type="number" min="1" max="120" id="bdk-so-buoi" name="tong_so_buoi" value="${esc(selected?.tong_so_buoi || '')}" readonly />
                 ${canEditSelected ? '<small id="bdk-buoi-hint" style="font-size:11.5px; color:var(--slate-500);"></small>' : ''}
               </div>
               <div class="field${errCls('tiet_bat_dau')}">
@@ -1179,25 +1316,29 @@
     if (canEditSelected) {
       const tuEl = container.querySelector('#bdk-tu-ngay');
       const denEl = container.querySelector('#bdk-den-ngay');
-      const thuEl = container.querySelector('#bdk-thu');
+      const thuHiddenEl = container.querySelector('#bdk-thu');
+      const thuGroupEl = container.querySelector('#bdk-thu-group');
       const buoiEl = container.querySelector('#bdk-so-buoi');
       const hintEl = container.querySelector('#bdk-buoi-hint');
-      const syncBdk = (fromStart = false, keepBuoiIfValid = false, notifyInvalidRange = true) => {
+      const syncBdk = ({ fromStart = false, fromCheckbox = false, notifyInvalidRange = true } = {}) => {
         syncRegistrationDateControls({
           tuEl,
           denEl,
-          thuEl,
+          thuGroupEl,
+          thuHiddenEl,
           buoiEl,
           hintEl,
           fromStart,
-          keepBuoiIfValid,
+          fromCheckbox,
           notifyInvalidRange
         });
       };
-      syncBdk(false, true, false);
-      tuEl.onchange = () => syncBdk(true, false, true);
-      denEl.onchange = () => syncBdk(false, false, true);
-      thuEl.onchange = () => syncBdk(false, false, true);
+      syncBdk({ fromStart: false, fromCheckbox: false, notifyInvalidRange: false });
+      tuEl.onchange = () => syncBdk({ fromStart: true, notifyInvalidRange: true });
+      denEl.onchange = () => syncBdk({ fromStart: false, notifyInvalidRange: true });
+      thuGroupEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        cb.onchange = () => syncBdk({ fromCheckbox: true, notifyInvalidRange: true });
+      });
     }
 
     if (selected) {
@@ -1248,7 +1389,7 @@
     }
   }
 
-  // --- 4. XEM LỊCH (GIÁO VIÊN & NHÂN VIÊN) ---
+  // --- 4. XEM LỊCH (GIÁO VIÊN & NHÂN VIÊN) - MASTER-DETAIL THEO ĐƠN ---
   function renderXemLich(container) {
     const isEmployee = state.session.vaiTro === 'NhanVien';
     const fText = state.selectedIds.xl_fText || '';
@@ -1264,7 +1405,13 @@
       if (fMaDK && l.ma_dang_ky !== fMaDK) return false;
       if (fText) {
         const q = fText.toLowerCase();
-        const hit = l.giao_vien.toLowerCase().includes(q) || l.ten_lop.toLowerCase().includes(q) || l.ma_lich_phong.toLowerCase().includes(q);
+        const hit =
+          l.giao_vien.toLowerCase().includes(q) ||
+          l.ten_lop.toLowerCase().includes(q) ||
+          l.ten_mon_hoc.toLowerCase().includes(q) ||
+          l.ma_dang_ky.toLowerCase().includes(q) ||
+          l.ma_lich_phong.toLowerCase().includes(q) ||
+          l.nhan_vien_phu_trach.toLowerCase().includes(q);
         if (!hit) return false;
       }
       if (fPhong && l.ma_phong !== fPhong) return false;
@@ -1279,7 +1426,22 @@
       return true;
     });
 
-    const selected = filtered.find(l => l.ma_lich_phong === state.selectedIds.xemLich) || null;
+    // Gom các buổi đã lọc theo từng đơn đăng ký (BDK)
+    const sessionsByOrder = new Map();
+    for (const l of filtered) {
+      if (!sessionsByOrder.has(l.ma_dang_ky)) sessionsByOrder.set(l.ma_dang_ky, []);
+      sessionsByOrder.get(l.ma_dang_ky).push(l);
+    }
+
+    const orderList = state.snapshot.banDangKy.filter(r => sessionsByOrder.has(r.ma_dang_ky));
+    if (fMaDK && sessionsByOrder.has(fMaDK)) {
+      state.selectedIds.xemLichReg = fMaDK;
+    }
+    const selectedOrder = orderList.find(r => r.ma_dang_ky === state.selectedIds.xemLichReg) || orderList[0] || null;
+    const orderSessions = selectedOrder ? (sessionsByOrder.get(selectedOrder.ma_dang_ky) || []) : [];
+    const selected = orderSessions.find(l => l.ma_lich_phong === state.selectedIds.xemLich) || null;
+    const myEmpSub = isEmployee ? getCurrentEmployeeSubject() : null;
+    const canEditSession = Boolean(isEmployee && selected && canEmployeeActOnSubject(selected.ten_mon_hoc));
 
     container.innerHTML = `
       <div class="card">
@@ -1292,7 +1454,7 @@
         </div>
         <div class="card-body filter-grid">
           <div class="field">
-            <label>${isEmployee ? 'Giáo viên / Lớp' : 'Lớp học / Giáo viên'}</label>
+            <label>${isEmployee ? 'Giáo viên / Lớp / Môn / Mã ĐK' : 'Lớp học / Giáo viên / Môn'}</label>
             <input class="input" id="xl-f-text" value="${esc(fText)}" placeholder="Nhập tên hoặc mã..." />
           </div>
           <div class="field">
@@ -1315,28 +1477,62 @@
       </div>
 
       <div class="split-grid">
-        <div class="card">
-          <div class="card-header"><h3>Lịch Phòng Thực Hành Chi Tiết (${filtered.length})</h3></div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr><th>Mã LP</th><th>Mã ĐK</th><th>Ngày</th><th>Tiết</th><th>Phòng</th><th>Lớp / Môn</th><th>Trạng thái</th></tr>
-              </thead>
-              <tbody>
-                ${filtered.length === 0 ? '<tr><td colspan="7" class="empty-row">Không có lịch thực hành phù hợp.</td></tr>' :
-                  filtered.map(l => `
-                    <tr data-row-id="${esc(l.ma_lich_phong)}" class="${selected?.ma_lich_phong === l.ma_lich_phong ? 'selected' : ''}">
-                      <td><strong>${esc(l.ma_lich_phong)}</strong></td>
-                      <td>${esc(l.ma_dang_ky)}</td>
-                      <td>${esc(l.ngay)}</td>
-                      <td>${l.tiet_bat_dau} - ${l.tiet_ket_thuc}</td>
-                      <td>${esc(l.ma_phong)}</td>
-                      <td>${esc(l.ten_lop)}<br><small>${esc(l.ten_mon_hoc)}</small></td>
-                      <td>${statusBadge(l.trang_thai)}</td>
-                    </tr>
-                  `).join('')}
-              </tbody>
-            </table>
+        <div style="display: flex; flex-direction: column; gap: 16px;">
+          <div class="card">
+            <div class="card-header">
+              <h3>Danh Sách Đơn Có Lịch (${orderList.length})</h3>
+              <span class="badge badge-info">Bấm vào từng đơn để xem các ngày học</span>
+            </div>
+            <div class="table-wrap" data-scroll-key="xl-orders">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Mã ĐK</th><th>Giáo viên</th><th>Lớp / Quân số</th><th>Môn học</th><th>Đã xếp / Tổng</th><th>Trạng thái</th></tr>
+                </thead>
+                <tbody>
+                  ${orderList.length === 0 ? '<tr><td colspan="6" class="empty-row">Không có đơn lịch thực hành phù hợp.</td></tr>' :
+                    orderList.map(r => {
+                      const own = isEmployee && canEmployeeActOnSubject(r.ten_mon_hoc);
+                      return `
+                      <tr data-xl-reg-id="${esc(r.ma_dang_ky)}" class="${selectedOrder?.ma_dang_ky === r.ma_dang_ky ? 'selected' : ''}">
+                        <td><strong>${esc(r.ma_dang_ky)}</strong></td>
+                        <td>${esc(r.giao_vien)}</td>
+                        <td>${esc(r.ten_lop)} (${r.quan_so} SV)</td>
+                        <td>${esc(r.ten_mon_hoc)}${own ? '<br/><span class="badge badge-success">Môn bạn phụ trách</span>' : ''}</td>
+                        <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
+                        <td>${statusBadge(r.trang_thai)}</td>
+                      </tr>
+                    `;
+                    }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>${selectedOrder ? `Lịch Chi Tiết Theo Ngày — ${esc(selectedOrder.ma_dang_ky)} (${orderSessions.length})` : 'Lịch Chi Tiết Theo Ngày (0)'}</h3>
+              ${selectedOrder ? `<span class="badge badge-info">${esc(selectedOrder.ten_lop)} • ${esc(selectedOrder.ten_mon_hoc)}</span>` : ''}
+            </div>
+            <div class="table-wrap" data-scroll-key="xl-sessions">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Mã LP</th><th>Ngày</th><th>Tiết</th><th>Phòng</th><th>NV phụ trách</th><th>Trạng thái</th></tr>
+                </thead>
+                <tbody>
+                  ${orderSessions.length === 0 ? '<tr><td colspan="6" class="empty-row">Chọn một đơn ở bảng trên để bung danh sách các buổi học.</td></tr>' :
+                    orderSessions.map(l => `
+                      <tr data-row-id="${esc(l.ma_lich_phong)}" class="${selected?.ma_lich_phong === l.ma_lich_phong ? 'selected' : ''}">
+                        <td><strong>${esc(l.ma_lich_phong)}</strong></td>
+                        <td>${esc(l.ngay)}</td>
+                        <td>${l.tiet_bat_dau} - ${l.tiet_ket_thuc}</td>
+                        <td>${esc(l.ma_phong)}</td>
+                        <td>${esc(l.nhan_vien_phu_trach)}</td>
+                        <td>${statusBadge(l.trang_thai)}</td>
+                      </tr>
+                    `).join('')}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
@@ -1344,58 +1540,58 @@
           <div class="card-header"><h3>Thông Tin Chi Tiết</h3></div>
           <div class="card-body">
             ${selected ? `
+              ${isEmployee && !canEditSession ? `
+                <div class="alert-box invalid" style="margin-bottom: 12px;">
+                  🔒 Bạn phụ trách môn <strong>${esc(myEmpSub?.ten || 'Chưa phân công')}</strong>. Buổi học này thuộc môn <strong>${esc(selected.ten_mon_hoc)}</strong> (${esc(selected.nhan_vien_phu_trach)}) — bạn chỉ có quyền xem, không thể cập nhật hay dời lịch.
+                </div>
+              ` : ''}
               <form id="xl-form" class="form-grid-2">
                 <div class="field"><label>Mã lịch phòng</label><input class="input" value="${esc(selected.ma_lich_phong)}" readonly /></div>
                 <div class="field"><label>Lớp / Môn</label><input class="input" value="${esc(`${selected.ten_lop} - ${selected.ten_mon_hoc}`)}" readonly /></div>
                 <div class="field">
                   <label>Phòng TH</label>
-                  <select class="select" name="ma_phong" ${!isEmployee ? 'disabled' : ''}>
+                  <select class="select" name="ma_phong" ${!canEditSession ? 'disabled' : ''}>
                     ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${selected.ma_phong === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)}</option>`).join('')}
                   </select>
                 </div>
                 <div class="field">
                   <label>Ngày học (dd/mm/yyyy)</label>
-                  ${datePickerField({ name: 'ngay', value: selected.ngay || '', disabled: !isEmployee })}
+                  ${datePickerField({ name: 'ngay', value: selected.ngay || '', disabled: !canEditSession })}
                 </div>
                 <div class="field">
                   <label>Tiết bắt đầu</label>
-                  <select class="select" name="tiet_bat_dau" ${!isEmployee ? 'disabled' : ''}>
+                  <select class="select" name="tiet_bat_dau" ${!canEditSession ? 'disabled' : ''}>
                     ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(selected.tiet_bat_dau) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
                   </select>
                 </div>
                 <div class="field">
                   <label>Tiết kết thúc</label>
-                  <select class="select" name="tiet_ket_thuc" ${!isEmployee ? 'disabled' : ''}>
+                  <select class="select" name="tiet_ket_thuc" ${!canEditSession ? 'disabled' : ''}>
                     ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(selected.tiet_ket_thuc) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
                   </select>
                 </div>
                 <div class="field">
-                  <label>NV phụ trách</label>
-                  <select class="select" name="nhan_vien_phu_trach" ${!isEmployee ? 'disabled' : ''}>
-                    ${state.snapshot.nhanVien.map(nv => {
-                      const val = `${nv.ma_nhan_vien} - ${nv.ho_ten}`;
-                      return `<option value="${esc(val)}" ${selected.nhan_vien_phu_trach === val ? 'selected' : ''}>${esc(val)}</option>`;
-                    }).join('')}
-                  </select>
+                  <label>NV phụ trách (theo môn học)</label>
+                  <input class="input" value="${esc(selected.nhan_vien_phu_trach)}" readonly title="Nhân viên phụ trách được phân công cố định theo môn học" />
                 </div>
                 <div class="field">
                   <label>Trạng thái</label>
-                  <select class="select" name="trang_thai" ${!isEmployee ? 'disabled' : ''}>
+                  <select class="select" name="trang_thai" ${!canEditSession ? 'disabled' : ''}>
                     ${['Chưa diễn ra (0)', 'Đã sử dụng (1)', 'Hủy / Dời (2)'].map(t => `<option value="${esc(t)}" ${selected.trang_thai === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}
                   </select>
                 </div>
                 <div class="field form-span-2">
                   <label>Ghi chú</label>
-                  <textarea class="textarea" rows="2" name="ghi_chu" ${!isEmployee ? 'readonly' : ''}>${esc(selected.ghi_chu)}</textarea>
+                  <textarea class="textarea" rows="2" name="ghi_chu" ${!canEditSession ? 'readonly' : ''}>${esc(selected.ghi_chu)}</textarea>
                 </div>
                 ${isEmployee ? `
                   <div class="btn-row form-span-2">
-                    <button type="button" class="btn btn-primary" id="xl-update-status-btn">Cập nhật trạng thái</button>
-                    <button type="button" class="btn btn-warning" id="xl-reschedule-btn">Điều chỉnh / Dời lịch</button>
+                    <button type="button" class="btn btn-primary" id="xl-update-status-btn" ${!canEditSession ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được cập nhật"' : ''}>Cập nhật trạng thái</button>
+                    <button type="button" class="btn btn-warning" id="xl-reschedule-btn" ${!canEditSession ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được dời lịch"' : ''}>Điều chỉnh / Dời lịch</button>
                   </div>
                 ` : ''}
               </form>
-            ` : '<p class="alert-box">Chọn một dòng lịch ở bảng bên trái để xem hoặc cập nhật chi tiết.</p>'}
+            ` : '<p class="alert-box">Chọn một đơn ở bảng trên rồi bấm vào buổi học cụ thể ở bảng dưới để xem hoặc cập nhật trạng thái.</p>'}
           </div>
         </div>
       </div>
@@ -1412,21 +1608,18 @@
     if (isEmployee) {
       const cBtn = container.querySelector('#xl-confirm-day-btn');
       if (cBtn) cBtn.onclick = () => {
+        const myLabel = `${state.session.maHoSo || ''} - ${state.session.hoTen || ''}${myEmpSub?.ten ? ` (${myEmpSub.ten})` : ''}`;
+        const myValue = `${state.session.maHoSo || ''} - ${state.session.hoTen || ''}`;
         openModal('Xác Nhận Hoàn Thành Ca Trực Theo Ngày (sp_XacNhanHoanThanhTheoNgay)', `
           <form id="confirm-day-form" class="form-grid-2">
-            <div class="field"><label>Ngày xác nhận (dd/mm/yyyy)</label>${datePickerField({ id: 'cd-ngay', name: 'ngay', value: '06/01/2026', required: true })}</div>
+            <div class="field"><label>Ngày xác nhận (dd/mm/yyyy)</label>${datePickerField({ id: 'cd-ngay', name: 'ngay', value: todayVN(), required: true })}</div>
             <div class="field">
-              <label>Nhân viên trực</label>
-              <select class="select" name="nhan_vien_phu_trach">
-                ${state.snapshot.nhanVien.map(nv => {
-                  const val = `${nv.ma_nhan_vien} - ${nv.ho_ten}`;
-                  const isMe = state.session.maHoSo === nv.ma_nhan_vien;
-                  return `<option value="${esc(val)}" ${isMe ? 'selected' : ''}>${esc(val)}</option>`;
-                }).join('')}
-              </select>
+              <label>Nhân viên trực (chính bạn)</label>
+              <input class="input" value="${esc(myLabel)}" readonly />
+              <input type="hidden" name="nhan_vien_phu_trach" value="${esc(myValue)}" />
             </div>
             <div class="btn-row form-span-2">
-              <button type="submit" class="btn btn-success">Xác nhận hoàn thành toàn bộ buổi trong ngày</button>
+              <button type="submit" class="btn btn-success">Xác nhận hoàn thành các buổi môn bạn phụ trách trong ngày</button>
             </div>
           </form>
         `);
@@ -1446,11 +1639,22 @@
         };
       };
     }
+    container.querySelectorAll('[data-xl-reg-id]').forEach(tr => {
+      tr.onclick = () => {
+        state.selectedIds.xemLichReg = tr.dataset.xlRegId;
+        state.selectedIds.xemLich = null;
+        renderPagePreserveFocus();
+      };
+    });
     container.querySelectorAll('[data-row-id]').forEach(tr => {
-      tr.onclick = () => { state.selectedIds.xemLich = tr.dataset.rowId; renderPagePreserveFocus(); };
+      tr.onclick = () => {
+        state.selectedIds.xemLich = tr.dataset.rowId;
+        if (selectedOrder) state.selectedIds.xemLichReg = selectedOrder.ma_dang_ky;
+        renderPagePreserveFocus();
+      };
     });
 
-    if (isEmployee && selected) {
+    if (canEditSession && selected) {
       const payload = () => ({
         ...Object.fromEntries(new FormData(container.querySelector('#xl-form'))),
         nguoi_thuc_hien: state.session.tenDangNhap
@@ -1462,7 +1666,6 @@
             body: JSON.stringify(payload())
           });
           state.snapshot = res.data;
-          state.selectedIds.xemLich = null;
           toast(`Đã cập nhật trạng thái ${selected.ma_lich_phong}.`, 'success');
           renderPagePreserveFocus();
         } catch (err) { toast(err.message, 'error'); }
@@ -1474,7 +1677,6 @@
             body: JSON.stringify(payload())
           });
           state.snapshot = res.data;
-          state.selectedIds.xemLich = null;
           toast(`Đã điều chỉnh lịch ${selected.ma_lich_phong} và ghi nhật ký.`, 'success');
           renderPagePreserveFocus();
         } catch (err) { toast(err.message, 'error'); }
@@ -1485,7 +1687,7 @@
   // --- 5. PHÒNG THỰC HÀNH ---
   function renderPhongThucHanh(container) {
     const canEdit = state.session.vaiTro === 'TruongTrungTam';
-    const fNgay = state.selectedIds.ph_ngay || '12/01/2026';
+    const fNgay = state.selectedIds.ph_ngay || todayVN();
     const fBD = state.selectedIds.ph_tietBD || 1;
     const fKT = state.selectedIds.ph_tietKT || 3;
     const fSC = Number(state.selectedIds.ph_sucChua || 0);
@@ -1702,12 +1904,13 @@
     const regSig = selectedReg
       ? `${selectedReg.ma_dang_ky}|${selectedReg.ngay_bat_dau}|${selectedReg.ngay_ket_thuc}|${selectedReg.tiet_mong_muon}|${selectedReg.ten_lop}|${selectedReg.tong_so_buoi}|${selectedReg.thu_trong_tuan}`
       : '';
+    const autoStaff = selectedReg ? getStaffForSubject(selectedReg.ten_mon_hoc) : '';
     if (selectedReg && (!state.selectedIds.xepDraft || state.selectedIds.xepDraft._sig !== regSig)) {
       state.selectedIds.xepDraft = {
         _sig: regSig,
         ma_dang_ky: selectedReg.ma_dang_ky,
         ma_phong: state.snapshot.phongThucHanh[0]?.ma_phong || 'PH01',
-        nhan_vien_phu_trach: state.snapshot.nhanVien[0] ? `${state.snapshot.nhanVien[0].ma_nhan_vien} - ${state.snapshot.nhanVien[0].ho_ten}` : 'NV001 - Nguyễn Văn An',
+        nhan_vien_phu_trach: autoStaff,
         so_buoi_can_xep: String(remaining),
         ngay_bat_dau: selectedReg.ngay_bat_dau,
         ngay_ket_thuc: selectedReg.ngay_ket_thuc,
@@ -1719,10 +1922,12 @@
     const draft = state.selectedIds.xepDraft || {};
     const checkResult = state.selectedIds.xepCheckResult || null;
     const suggestResult = state.selectedIds.xepSuggest || null;
-    const canGenerate = Boolean(selectedReg && checkResult && checkResult.valid);
+    const myEmpSub = getCurrentEmployeeSubject();
+    const canEditReg = Boolean(selectedReg && canEmployeeActOnSubject(selectedReg.ten_mon_hoc));
+    const canGenerate = Boolean(selectedReg && canEditReg && checkResult && checkResult.valid);
     const wf = selectedReg ? (selectedReg.trang_thai_xu_ly || 'MOI') : 'MOI';
-    const showRequestRevisionBtn = Boolean(selectedReg && checkResult && !checkResult.valid && wf !== 'CHO_GV_SUA' && wf !== 'CHO_ADMIN_TU_CHOI');
-    const showRequestRejectBtn = Boolean(selectedReg && wf === 'CHO_GV_SUA' && !canGenerate);
+    const showRequestRevisionBtn = Boolean(selectedReg && canEditReg && checkResult && !checkResult.valid && wf !== 'CHO_GV_SUA' && wf !== 'CHO_ADMIN_TU_CHOI');
+    const showRequestRejectBtn = Boolean(selectedReg && canEditReg && wf === 'CHO_GV_SUA' && !canGenerate);
     const showWaitingAdminBtn = Boolean(selectedReg && wf === 'CHO_ADMIN_TU_CHOI' && !canGenerate);
 
     container.innerHTML = `
@@ -1757,16 +1962,19 @@
                 <thead><tr><th>Mã ĐK</th><th>Giáo viên</th><th>Lớp / Quân số</th><th>Môn học</th><th>Đã xếp / Tổng</th><th>Trạng thái</th></tr></thead>
                 <tbody>
                   ${regs.length === 0 ? '<tr><td colspan="6" class="empty-row">Không có bản đăng ký cần xếp lịch.</td></tr>' :
-                    regs.map(r => `
+                    regs.map(r => {
+                      const own = canEmployeeActOnSubject(r.ten_mon_hoc);
+                      return `
                       <tr data-reg-id="${esc(r.ma_dang_ky)}" class="${selectedReg?.ma_dang_ky === r.ma_dang_ky ? 'selected' : ''}">
                         <td><strong>${esc(r.ma_dang_ky)}</strong></td>
                         <td>${esc(r.giao_vien)}</td>
                         <td>${esc(r.ten_lop)} (${r.quan_so} SV)</td>
-                        <td>${esc(r.ten_mon_hoc)}</td>
+                        <td>${esc(r.ten_mon_hoc)}${own ? '<br/><span class="badge badge-success">Môn bạn phụ trách</span>' : ''}</td>
                         <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
                         <td>${statusBadge(r.trang_thai)}${workflowBadge(r) ? `<br/>${workflowBadge(r)}` : ''}</td>
                       </tr>
-                    `).join('')}
+                    `;
+                    }).join('')}
                 </tbody>
               </table>
             </div>
@@ -1802,15 +2010,20 @@
           </div>
           <div class="card-body">
             ${selectedReg ? `
+              ${!canEditReg ? `
+                <div class="alert-box invalid" style="margin-bottom: 12px;">
+                  🔒 Bạn phụ trách môn <strong>${esc(myEmpSub?.ten || 'Chưa phân công')}</strong>. Đơn <strong>${esc(selectedReg.ma_dang_ky)}</strong> thuộc môn <strong>${esc(selectedReg.ten_mon_hoc)}</strong> (do ${esc(autoStaff)} phụ trách) — bạn chỉ có quyền xem, không thể xếp lịch hay thao tác.
+                </div>
+              ` : ''}
               <form id="xep-form" class="form-grid-2">
                 <div class="field"><label>Mã đăng ký</label><input class="input" name="ma_dang_ky" value="${esc(selectedReg.ma_dang_ky)}" readonly /></div>
                 <div class="field"><label>Lớp / Quân số</label><input class="input" value="${esc(`${selectedReg.ten_lop} (${selectedReg.quan_so} SV)`)}" readonly /></div>
                 <div class="field form-span-2">
                   <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                     <label>Phòng phù hợp</label>
-                    <button type="button" class="btn btn-sm btn-cyan" id="xep-suggest-btn">Gợi ý phòng phù hợp</button>
+                    <button type="button" class="btn btn-sm btn-cyan" id="xep-suggest-btn" ${!canEditReg ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được thao tác"' : ''}>Gợi ý phòng phù hợp</button>
                   </div>
-                  <select class="select" name="ma_phong" data-xep-field="ma_phong">
+                  <select class="select" name="ma_phong" data-xep-field="ma_phong" ${!canEditReg ? 'disabled' : ''}>
                     ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${draft.ma_phong === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)} (${p.suc_chua} máy - ${p.trang_thai})</option>`).join('')}
                   </select>
                   ${suggestResult && suggestResult.ma_dang_ky === selectedReg.ma_dang_ky ? `
@@ -1819,7 +2032,7 @@
                       ${suggestResult.rooms.length > 0 ? `
                         <div class="suggest-chips">
                           ${suggestResult.rooms.map(r => `
-                            <button type="button" class="suggest-chip ${draft.ma_phong === r.ma_phong ? 'active' : ''}" data-pick-room="${esc(r.ma_phong)}">
+                            <button type="button" class="suggest-chip ${draft.ma_phong === r.ma_phong ? 'active' : ''}" data-pick-room="${esc(r.ma_phong)}" ${!canEditReg ? 'disabled' : ''}>
                               ${esc(r.ma_phong)} - ${esc(r.ten_phong)} (${r.suc_chua} máy, dư ${r.so_cho_du})
                             </button>
                           `).join('')}
@@ -1829,29 +2042,24 @@
                   ` : ''}
                 </div>
                 <div class="field">
-                  <label>NV phụ trách</label>
-                  <select class="select" name="nhan_vien_phu_trach" data-xep-field="nhan_vien_phu_trach">
-                    ${state.snapshot.nhanVien.map(nv => {
-                      const val = `${nv.ma_nhan_vien} - ${nv.ho_ten}`;
-                      return `<option value="${esc(val)}" ${draft.nhan_vien_phu_trach === val ? 'selected' : ''}>${esc(val)}</option>`;
-                    }).join('')}
-                  </select>
+                  <label>NV phụ trách (theo môn học)</label>
+                  <input class="input" name="nhan_vien_phu_trach" value="${esc(autoStaff)}" readonly title="Tự động phân công theo môn học của bản đăng ký" />
                 </div>
                 <div class="field">
                   <label>Số buổi cần sinh thêm</label>
-                  <input class="input" type="number" min="1" max="30" name="so_buoi_can_xep" data-xep-field="so_buoi_can_xep" value="${esc(draft.so_buoi_can_xep ?? remaining)}" />
+                  <input class="input" type="number" min="1" max="30" name="so_buoi_can_xep" data-xep-field="so_buoi_can_xep" value="${esc(draft.so_buoi_can_xep ?? remaining)}" ${!canEditReg ? 'disabled' : ''} />
                 </div>
-                <div class="field"><label>Ngày bắt đầu (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nbd', name: 'ngay_bat_dau', value: draft.ngay_bat_dau ?? selectedReg.ngay_bat_dau })}</div>
-                <div class="field"><label>Đến ngày (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nkt', name: 'ngay_ket_thuc', value: draft.ngay_ket_thuc ?? selectedReg.ngay_ket_thuc })}</div>
+                <div class="field"><label>Ngày bắt đầu (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nbd', name: 'ngay_bat_dau', value: draft.ngay_bat_dau ?? selectedReg.ngay_bat_dau, disabled: !canEditReg })}</div>
+                <div class="field"><label>Đến ngày (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nkt', name: 'ngay_ket_thuc', value: draft.ngay_ket_thuc ?? selectedReg.ngay_ket_thuc, disabled: !canEditReg })}</div>
                 <div class="field">
                   <label>Tiết bắt đầu</label>
-                  <select class="select" name="tiet_bat_dau" data-xep-field="tiet_bat_dau">
+                  <select class="select" name="tiet_bat_dau" data-xep-field="tiet_bat_dau" ${!canEditReg ? 'disabled' : ''}>
                     ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(draft.tiet_bat_dau || tBD) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
                   </select>
                 </div>
                 <div class="field">
                   <label>Tiết kết thúc</label>
-                  <select class="select" name="tiet_ket_thuc" data-xep-field="tiet_ket_thuc">
+                  <select class="select" name="tiet_ket_thuc" data-xep-field="tiet_ket_thuc" ${!canEditReg ? 'disabled' : ''}>
                     ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(draft.tiet_ket_thuc || tKT) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
                   </select>
                 </div>
@@ -1862,8 +2070,8 @@
                   </div>
                 </div>
                 <div class="btn-row form-span-2">
-                  <button type="button" class="btn btn-warning" id="xep-check-btn">Kiểm tra xung đột</button>
-                  <button type="button" class="btn btn-success" id="xep-gen-btn" ${!canGenerate ? 'disabled title="Phải kiểm tra xung đột không vi phạm mới mở khóa"' : ''}>Sinh lịch chi tiết</button>
+                  <button type="button" class="btn btn-warning" id="xep-check-btn" ${!canEditReg ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được thao tác"' : ''}>Kiểm tra xung đột</button>
+                  <button type="button" class="btn btn-success" id="xep-gen-btn" ${!canGenerate ? 'disabled title="Phải thuộc môn bạn phụ trách và kiểm tra xung đột hợp lệ mới mở khóa"' : ''}>Sinh lịch chi tiết</button>
                   ${showRequestRevisionBtn ? '<button type="button" class="btn btn-orange" id="xep-req-revise-btn">Gửi Yêu Cầu Sửa Đổi</button>' : ''}
                   ${showRequestRejectBtn ? '<button type="button" class="btn btn-danger" id="xep-req-reject-btn">Gửi Yêu Cầu Từ Chối</button>' : ''}
                   ${showWaitingAdminBtn ? '<button type="button" class="btn btn-danger" disabled>Đã gửi yêu cầu từ chối (chờ Admin)</button>' : ''}
@@ -1890,7 +2098,7 @@
     const clr = container.querySelector('#xep-clear-btn');
     if (clr) clr.onclick = () => { state.selectedIds.xepLichReg = null; state.selectedIds.xepCheckResult = null; state.selectedIds.xepDraft = null; renderPagePreserveFocus(); };
 
-    if (selectedReg) {
+    if (selectedReg && canEditReg) {
       const getPayload = () => ({
         ...Object.fromEntries(new FormData(container.querySelector('#xep-form'))),
         nguoi_thuc_hien: state.session.tenDangNhap
@@ -2312,11 +2520,14 @@
         <div class="card">
           <div class="card-header"><h3>Thông Tin Phê Duyệt</h3></div>
           <div class="card-body">
-            ${selected ? `
-              ${selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' && selected.trang_thai.startsWith('Chờ duyệt') ? `
+            ${selected ? (() => {
+              const isEscalatedReject = selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' && selected.trang_thai.startsWith('Chờ duyệt');
+              return `
+              ${isEscalatedReject ? `
                 <div class="alert-box invalid" style="margin-bottom: 12px;">
                   <strong>⛔ Đề nghị từ chối từ Nhân viên phòng máy:</strong>
                   ${esc(selected.noi_dung_yeu_cau_sua || 'Đơn đăng ký vi phạm và chưa được giáo viên khắc phục.')}
+                  <br/><small>Nút <strong>Duyệt lịch</strong> đã bị khóa — chỉ mở nút <strong>Từ chối</strong> để Trưởng trung tâm xác nhận từ chối đơn này.</small>
                 </div>
               ` : ''}
               <div class="form-grid-2">
@@ -2332,11 +2543,12 @@
                 </div>
               </div>
               <div class="btn-row">
-                <button type="button" class="btn btn-success" id="duyet-approve-btn">Duyệt lịch</button>
+                <button type="button" class="btn btn-success" id="duyet-approve-btn" ${isEscalatedReject ? 'disabled title="Đơn đã được nhân viên đề nghị từ chối nên không thể duyệt"' : ''}>Duyệt lịch</button>
                 <button type="button" class="btn btn-danger" id="duyet-reject-btn">Từ chối</button>
                 <button type="button" class="btn btn-primary" id="duyet-detail-btn">Xem lịch chi tiết đã xếp</button>
               </div>
-            ` : '<p class="alert-box">Chọn một bản đăng ký ở bảng bên trái để duyệt hoặc từ chối.</p>'}
+            `;
+            })() : '<p class="alert-box">Chọn một bản đăng ký ở bảng bên trái để duyệt hoặc từ chối.</p>'}
           </div>
         </div>
       </div>
@@ -2464,7 +2676,7 @@
                   ${state.snapshot.boMon.map(b => `<option value="${esc(b.ma_bo_mon)}" ${selected?.ma_bo_mon === b.ma_bo_mon ? 'selected' : ''}>${esc(b.ten_bo_mon)}</option>`).join('')}
                 </select>
               </div>
-              <div class="field"><label>Số điện thoại</label><input class="input" name="so_dien_thoai" value="${esc(selected?.so_dien_thoai || '')}" /></div>
+              <div class="field"><label>Số điện thoại (đúng 10 số)</label><input class="input" name="so_dien_thoai" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="Đúng 10 chữ số" value="${esc(selected?.so_dien_thoai || '')}" /></div>
               <div class="field"><label>Email</label><input class="input" name="email" value="${esc(selected?.email || '')}" /></div>
               <div class="btn-row form-span-2">
                 <button type="button" class="btn btn-cyan" id="gv-add">Thêm</button>
@@ -2489,15 +2701,21 @@
 
     const dataObj = () => Object.fromEntries(new FormData(container.querySelector('#gv-form')));
     container.querySelector('#gv-add').onclick = async () => {
+      const d = dataObj();
+      const phoneErr = validatePhone10(d.so_dien_thoai, 'Số điện thoại giáo viên');
+      if (phoneErr) { toast(phoneErr, 'error'); return; }
       try {
-        const res = await api('/api/giao-vien', { method: 'POST', body: JSON.stringify(dataObj()) });
+        const res = await api('/api/giao-vien', { method: 'POST', body: JSON.stringify(d) });
         state.snapshot = res.data; state.selectedIds.gv = null; toast('Đã thêm giáo viên.', 'success'); renderPagePreserveFocus();
       } catch (err) { toast(err.message, 'error'); }
     };
     container.querySelector('#gv-edit').onclick = async () => {
       if (!selected) return;
+      const d = dataObj();
+      const phoneErr = validatePhone10(d.so_dien_thoai, 'Số điện thoại giáo viên');
+      if (phoneErr) { toast(phoneErr, 'error'); return; }
       try {
-        const res = await api(`/api/giao-vien/${encodeURIComponent(selected.ma_giao_vien)}`, { method: 'PUT', body: JSON.stringify(dataObj()) });
+        const res = await api(`/api/giao-vien/${encodeURIComponent(selected.ma_giao_vien)}`, { method: 'PUT', body: JSON.stringify(d) });
         state.snapshot = res.data; state.selectedIds.gv = null; toast('Đã cập nhật giáo viên.', 'success'); renderPagePreserveFocus();
       } catch (err) { toast(err.message, 'error'); }
     };
@@ -2541,13 +2759,14 @@
           <div class="card-header"><h3>Danh Sách Nhân Viên (${list.length})</h3></div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Mã NV</th><th>Họ tên</th><th>Ngày sinh</th><th>Giới tính</th><th>SĐT</th><th>Email</th></tr></thead>
+              <thead><tr><th>Mã NV</th><th>Họ tên</th><th>Môn phụ trách</th><th>Ngày sinh</th><th>Giới tính</th><th>SĐT</th><th>Email</th></tr></thead>
               <tbody>
-                ${list.length === 0 ? '<tr><td colspan="6" class="empty-row">Không có dữ liệu.</td></tr>' :
+                ${list.length === 0 ? '<tr><td colspan="7" class="empty-row">Không có dữ liệu.</td></tr>' :
                   list.map(n => `
                     <tr data-row-id="${esc(n.ma_nhan_vien)}" class="${selected?.ma_nhan_vien === n.ma_nhan_vien ? 'selected' : ''}">
                       <td><strong>${esc(n.ma_nhan_vien)}</strong></td>
                       <td>${esc(n.ho_ten)}</td>
+                      <td>${n.ten_mon_hoc_phu_trach ? `<span class="badge badge-info">${esc(n.ma_mon_hoc_phu_trach)} - ${esc(n.ten_mon_hoc_phu_trach)}</span>` : '<span class="badge">Chưa phân công</span>'}</td>
                       <td>${esc(n.ngay_sinh)}</td>
                       <td>${esc(n.gioi_tinh)}</td>
                       <td>${esc(n.so_dien_thoai)}</td>
@@ -2576,8 +2795,15 @@
                   <option value="Nữ" ${selected?.gioi_tinh === 'Nữ' ? 'selected' : ''}>Nữ</option>
                 </select>
               </div>
-              <div class="field"><label>Số điện thoại</label><input class="input" name="so_dien_thoai" value="${esc(selected?.so_dien_thoai || '')}" /></div>
+              <div class="field"><label>Số điện thoại (đúng 10 số)</label><input class="input" name="so_dien_thoai" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="Đúng 10 chữ số" value="${esc(selected?.so_dien_thoai || '')}" /></div>
               <div class="field"><label>Email</label><input class="input" name="email" value="${esc(selected?.email || '')}" /></div>
+              <div class="field form-span-2">
+                <label>Môn học phụ trách (1 nhân viên / 1 môn)</label>
+                <select class="select" name="ma_mon_hoc_phu_trach">
+                  <option value="">-- Chưa phân công --</option>
+                  ${state.snapshot.monHoc.map(m => `<option value="${esc(m.ma_mon_hoc)}" ${selected?.ma_mon_hoc_phu_trach === m.ma_mon_hoc ? 'selected' : ''}>${esc(m.ma_mon_hoc)} - ${esc(m.ten_mon_hoc)}</option>`).join('')}
+                </select>
+              </div>
               <div class="btn-row form-span-2">
                 <button type="button" class="btn btn-cyan" id="nv-add">Thêm</button>
                 <button type="button" class="btn btn-primary" id="nv-edit" ${!selected ? 'disabled' : ''}>Sửa</button>
@@ -2600,15 +2826,21 @@
 
     const dataObj = () => Object.fromEntries(new FormData(container.querySelector('#nv-form')));
     container.querySelector('#nv-add').onclick = async () => {
+      const d = dataObj();
+      const phoneErr = validatePhone10(d.so_dien_thoai, 'Số điện thoại nhân viên');
+      if (phoneErr) { toast(phoneErr, 'error'); return; }
       try {
-        const res = await api('/api/nhan-vien', { method: 'POST', body: JSON.stringify(dataObj()) });
+        const res = await api('/api/nhan-vien', { method: 'POST', body: JSON.stringify(d) });
         state.snapshot = res.data; state.selectedIds.nv = null; toast('Đã thêm nhân viên.', 'success'); renderPagePreserveFocus();
       } catch (err) { toast(err.message, 'error'); }
     };
     container.querySelector('#nv-edit').onclick = async () => {
       if (!selected) return;
+      const d = dataObj();
+      const phoneErr = validatePhone10(d.so_dien_thoai, 'Số điện thoại nhân viên');
+      if (phoneErr) { toast(phoneErr, 'error'); return; }
       try {
-        const res = await api(`/api/nhan-vien/${encodeURIComponent(selected.ma_nhan_vien)}`, { method: 'PUT', body: JSON.stringify(dataObj()) });
+        const res = await api(`/api/nhan-vien/${encodeURIComponent(selected.ma_nhan_vien)}`, { method: 'PUT', body: JSON.stringify(d) });
         state.snapshot = res.data; state.selectedIds.nv = null; toast('Đã cập nhật nhân viên.', 'success'); renderPagePreserveFocus();
       } catch (err) { toast(err.message, 'error'); }
     };
@@ -2956,7 +3188,7 @@
                 <div class="field"><label>Quân số</label><input class="input" type="number" name="quan_so" value="${esc(selLop?.quan_so || '')}" /></div>
                 <div class="field form-span-2"><label>Tên lớp</label><input class="input" name="ten_lop" value="${esc(selLop?.ten_lop || '')}" /></div>
                 <div class="field"><label>Lớp trưởng</label><input class="input" name="lop_truong" value="${esc(selLop?.lop_truong || '')}" /></div>
-                <div class="field"><label>Số ĐT liên hệ</label><input class="input" name="so_dien_thoai" value="${esc(selLop?.so_dien_thoai || '')}" /></div>
+                <div class="field"><label>Số ĐT liên hệ (đúng 10 số)</label><input class="input" name="so_dien_thoai" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="Đúng 10 chữ số" value="${esc(selLop?.so_dien_thoai || '')}" /></div>
                 <div class="btn-row form-span-2">
                   <button type="button" class="btn btn-cyan" id="dm-add">Thêm</button>
                   <button type="button" class="btn btn-primary" id="dm-edit" ${!selLop ? 'disabled' : ''}>Sửa</button>
@@ -2993,15 +3225,25 @@
     };
 
     container.querySelector('#dm-add').onclick = async () => {
+      const d = dataObj();
+      if (tab === 'lopHoc') {
+        const phoneErr = validatePhone10(d.so_dien_thoai, 'Số ĐT liên hệ lớp');
+        if (phoneErr) { toast(phoneErr, 'error'); return; }
+      }
       try {
-        const res = await api(endpoint, { method: 'POST', body: JSON.stringify(dataObj()) });
+        const res = await api(endpoint, { method: 'POST', body: JSON.stringify(d) });
         state.snapshot = res.data; clearDmSelection(); toast('Đã thêm mục mới.', 'success'); renderPagePreserveFocus();
       } catch (err) { toast(err.message, 'error'); }
     };
     container.querySelector('#dm-edit').onclick = async () => {
       if (!selectedId) return;
+      const d = dataObj();
+      if (tab === 'lopHoc') {
+        const phoneErr = validatePhone10(d.so_dien_thoai, 'Số ĐT liên hệ lớp');
+        if (phoneErr) { toast(phoneErr, 'error'); return; }
+      }
       try {
-        const res = await api(`${endpoint}/${encodeURIComponent(selectedId)}`, { method: 'PUT', body: JSON.stringify(dataObj()) });
+        const res = await api(`${endpoint}/${encodeURIComponent(selectedId)}`, { method: 'PUT', body: JSON.stringify(d) });
         state.snapshot = res.data; clearDmSelection(); toast('Đã cập nhật mục.', 'success'); renderPagePreserveFocus();
       } catch (err) { toast(err.message, 'error'); }
     };
@@ -3186,6 +3428,11 @@
       renderLogin();
     }
   }
+
+  setInterval(() => {
+    const el = document.getElementById('live-clock');
+    if (el) el.textContent = `🕒 ${formatLiveClock()}`;
+  }, 1000);
 
   init();
 })();

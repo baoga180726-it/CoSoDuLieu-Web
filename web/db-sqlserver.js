@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { SQL_CATALOG } = require('./sql-catalog');
 
@@ -87,19 +88,42 @@ function lichStatusInt(s) {
 const WEEKDAY_MAP = {
   'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6
 };
+const WEEKDAY_ORDER = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+
+function parseWeekdayList(input) {
+  const arr = Array.isArray(input)
+    ? input
+    : String(input || '').split(/[,;|]+/);
+  const set = new Set();
+  for (const raw of arr) {
+    const s = String(raw || '').trim();
+    if (Object.prototype.hasOwnProperty.call(WEEKDAY_MAP, s)) set.add(s);
+  }
+  return WEEKDAY_ORDER.filter(w => set.has(w));
+}
+
+function assertValidPhone10(phone, label = 'Số điện thoại') {
+  const cleaned = String(phone || '').trim();
+  if (!/^\d{10}$/.test(cleaned)) {
+    const e = new Error(`${label} phải gồm đúng 10 chữ số (0–9), không được ít hơn hoặc nhiều hơn 10 số.`);
+    e.statusCode = 400;
+    throw e;
+  }
+  return cleaned;
+}
 
 function countSessionsInRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan) {
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start || !end || end.getTime() < start.getTime()) return 0;
-  const targetDow = WEEKDAY_MAP[thuTrongTuan];
-  if (typeof targetDow !== 'number') return 0;
+  const list = parseWeekdayList(thuTrongTuan);
+  if (list.length === 0) return 0;
+  const dowSet = new Set(list.map(w => WEEKDAY_MAP[w]));
   const cursor = new Date(start.getTime());
-  while (cursor.getDay() !== targetDow) cursor.setDate(cursor.getDate() + 1);
   let count = 0;
-  while (cursor.getTime() <= end.getTime() && count < 60) {
-    count++;
-    cursor.setDate(cursor.getDate() + 7);
+  while (cursor.getTime() <= end.getTime() && count < 120) {
+    if (dowSet.has(cursor.getDay())) count++;
+    cursor.setDate(cursor.getDate() + 1);
   }
   return count;
 }
@@ -108,15 +132,22 @@ function validateScheduleRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tong
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start || !end || start.getTime() > end.getTime()) return;
-  const maxBuoi = countSessionsInRange(start, end, thuTrongTuan);
+  const list = parseWeekdayList(thuTrongTuan);
+  if (list.length === 0) {
+    const e = new Error('Vui lòng chọn ít nhất 1 Thứ trong tuần hợp lệ!');
+    e.statusCode = 400;
+    throw e;
+  }
+  const label = list.join(', ');
+  const maxBuoi = countSessionsInRange(start, end, list);
   if (maxBuoi <= 0) {
-    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày ${thuTrongTuan} nào. Vui lòng chọn lại Thứ trong tuần phù hợp!`);
+    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày nào thuộc (${label}). Vui lòng chọn lại Thứ trong tuần phù hợp!`);
     e.statusCode = 400;
     throw e;
   }
   const buoi = Number(tongSoBuoi);
   if (!Number.isInteger(buoi) || buoi < 1 || buoi > maxBuoi) {
-    const e = new Error(`Khoảng ngày ${formatDateVN(start)} – ${formatDateVN(end)} chỉ có tối đa ${maxBuoi} buổi ${thuTrongTuan}, không thể đăng ký ${tongSoBuoi} buổi.`);
+    const e = new Error(`Khoảng ngày ${formatDateVN(start)} – ${formatDateVN(end)} chỉ có tối đa ${maxBuoi} buổi (${label}), không thể đăng ký ${tongSoBuoi} buổi.`);
     e.statusCode = 400;
     throw e;
   }
@@ -126,17 +157,18 @@ function generateCandidateDates(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, ton
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start) return [];
-  const targetDow = WEEKDAY_MAP[thuTrongTuan];
-  const cursor = new Date(start.getTime());
-  if (typeof targetDow === 'number') {
-    while (cursor.getDay() !== targetDow) cursor.setDate(cursor.getDate() + 1);
-  }
+  const list = parseWeekdayList(thuTrongTuan);
+  const dowSet = new Set(list.map(w => WEEKDAY_MAP[w]));
   const limitCount = Math.max(1, Number(tongSoBuoi) || 1);
   const dates = [];
-  for (let i = 0; i < limitCount && i < 60; i++) {
+  const cursor = new Date(start.getTime());
+  const maxSpanDays = end ? Math.min(400, Math.floor((end.getTime() - start.getTime()) / 86400000) + 1) : 210;
+  for (let i = 0; i < maxSpanDays && dates.length < limitCount && dates.length < 120; i++) {
     if (end && cursor.getTime() > end.getTime()) break;
-    dates.push(new Date(cursor.getTime()));
-    cursor.setDate(cursor.getDate() + 7);
+    if (dowSet.size === 0 || dowSet.has(cursor.getDay())) {
+      dates.push(new Date(cursor.getTime()));
+    }
+    cursor.setDate(cursor.getDate() + 1);
   }
   return dates;
 }
@@ -187,6 +219,83 @@ async function createSqlServerStore() {
       ALTER TABLE dbo.BanDangKy ADD TruongLoi NVARCHAR(200) NULL;
     IF COL_LENGTH(N'dbo.BanDangKy', N'NoiDungYeuCauSua') IS NULL
       ALTER TABLE dbo.BanDangKy ADD NoiDungYeuCauSua NVARCHAR(500) NULL;
+    IF COL_LENGTH(N'dbo.BanDangKy', N'DanhSachThu') IS NULL
+      ALTER TABLE dbo.BanDangKy ADD DanhSachThu NVARCHAR(50) NULL;
+    IF COL_LENGTH(N'dbo.NhanVien', N'MaMonHocPhuTrach') IS NULL
+      ALTER TABLE dbo.NhanVien ADD MaMonHocPhuTrach NVARCHAR(10) NULL;
+  `);
+
+  // Auto-sync 7 CRUD SPs from database/07_SP_QuanLy_DanhMuc.sql if missing or outdated
+  const spCheck = await pool.request().query(`
+    SELECT
+      OBJECT_ID(N'dbo.sp_QuanLyPhongThucHanh', N'P') AS p1,
+      OBJECT_ID(N'dbo.sp_QuanLyGiaoVien', N'P') AS p2,
+      OBJECT_ID(N'dbo.sp_QuanLyNhanVien', N'P') AS p3,
+      OBJECT_ID(N'dbo.sp_QuanLyTaiKhoan', N'P') AS p4,
+      OBJECT_ID(N'dbo.sp_QuanLyMonHoc', N'P') AS p5,
+      OBJECT_ID(N'dbo.sp_QuanLyBoMon', N'P') AS p6,
+      OBJECT_ID(N'dbo.sp_QuanLyLopHoc', N'P') AS p7,
+      (SELECT COUNT(*) FROM sys.parameters WHERE object_id = OBJECT_ID(N'dbo.sp_QuanLyNhanVien', N'P') AND name = N'@MaMonHocPhuTrach') AS hasMhParam
+  `);
+  const spRow = spCheck.recordset[0] || {};
+  if (!spRow.p1 || !spRow.p2 || !spRow.p3 || !spRow.p4 || !spRow.p5 || !spRow.p6 || !spRow.p7 || !spRow.hasMhParam) {
+    const spFile = path.join(__dirname, '..', 'database', '07_SP_QuanLy_DanhMuc.sql');
+    if (fs.existsSync(spFile)) {
+      const spSql = fs.readFileSync(spFile, 'utf8');
+      const batches = spSql.split(/^\s*GO\s*$/gim).map(s => s.trim()).filter(Boolean);
+      for (const batch of batches) {
+        if (/^USE\s+/i.test(batch)) continue;
+        await pool.request().query(batch);
+      }
+    }
+  }
+
+  // Auto-ensure 3 extra staff (NV011..NV013), their accounts (nv11..nv13), and 1-to-1 subject mapping if not yet initialized
+  await pool.request().query(`
+    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNhanVien = N'NV011')
+      INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES (N'NV011', N'Đỗ Minh Quân', '1991-05-14', N'Nam', N'0912345011', N'nv11@mta.edu.vn');
+    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNhanVien = N'NV012')
+      INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES (N'NV012', N'Trương Thu Trang', '1995-03-08', N'Nữ', N'0912345012', N'nv12@mta.edu.vn');
+    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNhanVien = N'NV013')
+      INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES (N'NV013', N'Phan Quang Vinh', '1992-11-22', N'Nam', N'0912345013', N'nv13@mta.edu.vn');
+
+    IF NOT EXISTS (SELECT 1 FROM dbo.TaiKhoan WHERE TenDangNhap = N'nv11')
+      INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (N'TK026', N'nv11', N'nv11', N'NhanVien', GETDATE(), 1, NULL, N'NV011');
+    IF NOT EXISTS (SELECT 1 FROM dbo.TaiKhoan WHERE TenDangNhap = N'nv12')
+      INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (N'TK027', N'nv12', N'nv12', N'NhanVien', GETDATE(), 1, NULL, N'NV012');
+    IF NOT EXISTS (SELECT 1 FROM dbo.TaiKhoan WHERE TenDangNhap = N'nv13')
+      INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (N'TK028', N'nv13', N'nv13', N'NhanVien', GETDATE(), 1, NULL, N'NV013');
+
+    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaMonHocPhuTrach IS NOT NULL)
+    BEGIN
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH01' WHERE MaNhanVien = N'NV001';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH07' WHERE MaNhanVien = N'NV002';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH03' WHERE MaNhanVien = N'NV003';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH11' WHERE MaNhanVien = N'NV004';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH02' WHERE MaNhanVien = N'NV005';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH04' WHERE MaNhanVien = N'NV006';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH09' WHERE MaNhanVien = N'NV007';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH05' WHERE MaNhanVien = N'NV008';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH12' WHERE MaNhanVien = N'NV009';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH06' WHERE MaNhanVien = N'NV010';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH08' WHERE MaNhanVien = N'NV011';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH10' WHERE MaNhanVien = N'NV012';
+      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH13' WHERE MaNhanVien = N'NV013';
+
+      SET CONTEXT_INFO 0x01;
+      UPDATE l
+      SET l.MaNhanVien = nv.MaNhanVien
+      FROM dbo.LichPhongThucHanh l
+      JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
+      JOIN dbo.NhanVien nv ON nv.MaMonHocPhuTrach = b.MaMonHoc;
+
+      UPDATE dbo.LichPhongThucHanh
+      SET TrangThai = 1
+      WHERE Ngay < CAST(GETDATE() AS DATE)
+        AND TrangThai = 0
+        AND MaLichPhong <> N'LP005';
+      SET CONTEXT_INFO 0x0;
+    END
   `);
 
   async function nextId(table, col, prefix, pad = 3) {
@@ -249,7 +358,11 @@ async function createSqlServerStore() {
     } else if (tk.vai_tro === 'NhanVien' && tk.ma_nhan_vien) {
       const r = await pool.request()
         .input('id', sql.NVarChar(10), tk.ma_nhan_vien)
-        .query('SELECT * FROM dbo.NhanVien WHERE MaNhanVien = @id');
+        .query(`
+          SELECT n.*, COALESCE(m.TenMonHoc, N'') AS TenMonHocPhuTrach
+          FROM dbo.NhanVien n LEFT JOIN dbo.MonHoc m ON n.MaMonHocPhuTrach = m.MaMonHoc
+          WHERE n.MaNhanVien = @id
+        `);
       const nv = r.recordset[0];
       if (nv) {
         hoTen = nv.HoTen;
@@ -259,7 +372,9 @@ async function createSqlServerStore() {
           ngay_sinh: formatDateVN(nv.NgaySinh),
           gioi_tinh: nv.GioiTinh || 'Nam',
           so_dien_thoai: nv.SoDienThoai || '',
-          email: nv.Email || ''
+          email: nv.Email || '',
+          ma_mon_hoc_phu_trach: nv.MaMonHocPhuTrach || '',
+          ten_mon_hoc_phu_trach: nv.TenMonHocPhuTrach || ''
         };
       }
     } else {
@@ -293,7 +408,11 @@ async function createSqlServerStore() {
         FROM dbo.GiaoVien g LEFT JOIN dbo.BoMon b ON g.MaBoMon = b.MaBoMon
         ORDER BY g.MaGiaoVien
       `),
-      pool.request().query('SELECT * FROM dbo.NhanVien ORDER BY MaNhanVien'),
+      pool.request().query(`
+        SELECT n.*, COALESCE(m.TenMonHoc, N'') AS TenMonHocPhuTrach
+        FROM dbo.NhanVien n LEFT JOIN dbo.MonHoc m ON n.MaMonHocPhuTrach = m.MaMonHoc
+        ORDER BY n.MaNhanVien
+      `),
       pool.request().query('SELECT MaTaiKhoan, TenDangNhap, VaiTro, MaNhanVien, MaGiaoVien, NgayTao, TrangThai FROM dbo.TaiKhoan ORDER BY MaTaiKhoan'),
       pool.request().query(`
         SELECT b.*, gv.HoTen AS TenGiaoVien, lh.TenLop, lh.QuanSo, mh.TenMonHoc,
@@ -340,7 +459,7 @@ async function createSqlServerStore() {
       ten_lop: r.TenLop,
       quan_so: r.QuanSo,
       ten_mon_hoc: r.TenMonHoc,
-      thu_trong_tuan: INT_TO_THU[r.ThuTrongTuan] || `Thứ ${r.ThuTrongTuan}`,
+      thu_trong_tuan: (r.DanhSachThu && String(r.DanhSachThu).trim()) ? String(r.DanhSachThu).trim() : (INT_TO_THU[r.ThuTrongTuan] || `Thứ ${r.ThuTrongTuan}`),
       tiet_mong_muon: `${r.TietBatDauMongMuon} - ${r.TietKetThucMongMuon}`,
       ngay_bat_dau: formatDateVN(r.NgayBatDau),
       ngay_ket_thuc: formatDateVN(r.NgayKetThuc),
@@ -435,7 +554,8 @@ async function createSqlServerStore() {
       })),
       nhanVien: nv.recordset.map(r => ({
         ma_nhan_vien: r.MaNhanVien, ho_ten: r.HoTen, ngay_sinh: formatDateVN(r.NgaySinh),
-        gioi_tinh: r.GioiTinh || 'Nam', so_dien_thoai: r.SoDienThoai || '', email: r.Email || ''
+        gioi_tinh: r.GioiTinh || 'Nam', so_dien_thoai: r.SoDienThoai || '', email: r.Email || '',
+        ma_mon_hoc_phu_trach: r.MaMonHocPhuTrach || '', ten_mon_hoc_phu_trach: r.TenMonHocPhuTrach || ''
       })),
       taiKhoan: tk.recordset.map(r => ({
         ma_tai_khoan: r.MaTaiKhoan, ten_dang_nhap: r.TenDangNhap, vai_tro: r.VaiTro,
@@ -490,6 +610,63 @@ async function createSqlServerStore() {
       `);
   }
 
+  async function resolveEmployeeActor(actor) {
+    if (!actor || actor.role !== 'NhanVien') return null;
+    let maNV = actor.maHoSo || '';
+    if (!maNV && actor.username) {
+      const r = await pool.request().input('u', sql.NVarChar(50), actor.username)
+        .query('SELECT TOP 1 MaNhanVien FROM dbo.TaiKhoan WHERE LOWER(TenDangNhap) = LOWER(@u)');
+      maNV = r.recordset[0]?.MaNhanVien || '';
+    }
+    if (!maNV) {
+      const e = new Error('Không xác định được hồ sơ nhân viên đang đăng nhập.');
+      e.statusCode = 403;
+      throw e;
+    }
+    const nvRes = await pool.request().input('nv', sql.NVarChar(10), maNV).query(`
+      SELECT n.MaNhanVien, n.HoTen, n.MaMonHocPhuTrach, COALESCE(m.TenMonHoc, N'') AS TenMonHocPhuTrach
+      FROM dbo.NhanVien n LEFT JOIN dbo.MonHoc m ON n.MaMonHocPhuTrach = m.MaMonHoc
+      WHERE n.MaNhanVien = @nv
+    `);
+    return nvRes.recordset[0] || null;
+  }
+
+  async function assertEmployeeOwnsSubject(actor, targetMaMonHoc) {
+    const emp = await resolveEmployeeActor(actor);
+    if (!emp) return; // Not an employee (Admin / Teacher / system test)
+    if (!emp.MaMonHocPhuTrach) {
+      const e = new Error(`Nhân viên ${emp.MaNhanVien} (${emp.HoTen}) chưa được phân công phụ trách môn học nào nên không thể thao tác.`);
+      e.statusCode = 403;
+      throw e;
+    }
+    if (emp.MaMonHocPhuTrach !== targetMaMonHoc) {
+      const mRes = await pool.request().input('mh', sql.NVarChar(10), targetMaMonHoc)
+        .query('SELECT TenMonHoc FROM dbo.MonHoc WHERE MaMonHoc = @mh');
+      const targetName = mRes.recordset[0]?.TenMonHoc || targetMaMonHoc;
+      const e = new Error(`Bạn phụ trách môn "${emp.TenMonHocPhuTrach}" (${emp.MaMonHocPhuTrach}), không có quyền thao tác trên bản đăng ký / lịch thuộc môn "${targetName}" (${targetMaMonHoc})!`);
+      e.statusCode = 403;
+      throw e;
+    }
+  }
+
+  async function assertEmployeeSelf(actor, targetMaNV) {
+    const emp = await resolveEmployeeActor(actor);
+    if (!emp) return;
+    if (emp.MaNhanVien !== targetMaNV) {
+      const e = new Error(`Bạn chỉ được phép xác nhận hoàn thành ca trực của chính mình (${emp.MaNhanVien} - ${emp.HoTen})!`);
+      e.statusCode = 403;
+      throw e;
+    }
+  }
+
+  function assertNotEmployee(actor, actionLabel = 'thao tác này') {
+    if (actor && actor.role === 'NhanVien') {
+      const e = new Error(`Nhân viên không có quyền thực hiện ${actionLabel} trực tiếp trên bản đăng ký của giáo viên.`);
+      e.statusCode = 403;
+      throw e;
+    }
+  }
+
   return {
     engine: 'sqlserver',
     databaseName: database,
@@ -498,11 +675,12 @@ async function createSqlServerStore() {
     getAllSnapshot,
 
     async createForgotPassword({ tenDangNhap, soDienThoai }) {
+      const phone = assertValidPhone10(soDienThoai, 'Số điện thoại liên hệ');
       const tk = await findAccountByUsername(tenDangNhap);
       if (!tk) throw new Error(`Không tìm thấy tài khoản "${tenDangNhap}".`);
       await pool.request()
         .input('u', sql.NVarChar(50), tk.ten_dang_nhap)
-        .input('p', sql.NVarChar(15), soDienThoai)
+        .input('p', sql.NVarChar(15), phone)
         .query('INSERT INTO dbo.YeuCauQuenMatKhau (TenDangNhap, SoDienThoai) VALUES (@u, @p)');
     },
 
@@ -565,6 +743,7 @@ async function createSqlServerStore() {
     },
 
     async updateProfile({ vaiTro, maHoSo, hoTen, ngaySinh, gioiTinh, soDienThoai, email, maBoMon }) {
+      const phone = assertValidPhone10(soDienThoai, 'Số điện thoại');
       const isoDate = toIsoDate(ngaySinh);
       if (vaiTro === 'GiaoVien' && maHoSo) {
         await pool.request()
@@ -572,7 +751,7 @@ async function createSqlServerStore() {
           .input('ht', sql.NVarChar(50), hoTen)
           .input('ns', sql.Date, isoDate)
           .input('gt', sql.NVarChar(5), gioiTinh)
-          .input('sdt', sql.NVarChar(15), soDienThoai)
+          .input('sdt', sql.NVarChar(15), phone)
           .input('em', sql.NVarChar(50), email)
           .input('bm', sql.NVarChar(12), maBoMon || 'BM01')
           .query(`
@@ -586,7 +765,7 @@ async function createSqlServerStore() {
           .input('ht', sql.NVarChar(50), hoTen)
           .input('ns', sql.Date, isoDate)
           .input('gt', sql.NVarChar(5), gioiTinh)
-          .input('sdt', sql.NVarChar(15), soDienThoai)
+          .input('sdt', sql.NVarChar(15), phone)
           .input('em', sql.NVarChar(50), email)
           .query(`
             UPDATE dbo.NhanVien
@@ -626,25 +805,45 @@ async function createSqlServerStore() {
 
     async createPhong(b) {
       const ma = (b.ma_phong || '').trim() || await nextId('PhongThucHanh', 'MaPhong', 'PH', 2);
-      await pool.request()
-        .input('ma', sql.NVarChar(10), ma)
-        .input('ten', sql.NVarChar(50), b.ten_phong.trim())
-        .input('vt', sql.NVarChar(30), b.vi_tri || '')
-        .input('sc', sql.Int, Number(b.suc_chua || 40))
-        .input('tt', sql.TinyInt, phongStatusInt(b.trang_thai))
-        .query('INSERT INTO dbo.PhongThucHanh (MaPhong, TenPhong, ViTri, SucChua, TrangThai) VALUES (@ma, @ten, @vt, @sc, @tt)');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaPhong', sql.NVarChar(10), ma)
+          .input('TenPhong', sql.NVarChar(50), b.ten_phong.trim())
+          .input('ViTri', sql.NVarChar(30), b.vi_tri || '')
+          .input('SucChua', sql.Int, Number(b.suc_chua || 40))
+          .input('TrangThai', sql.TinyInt, phongStatusInt(b.trang_thai))
+          .execute('dbo.sp_QuanLyPhongThucHanh');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async updatePhong(id, b) {
-      await pool.request()
-        .input('ma', sql.NVarChar(10), id)
-        .input('ten', sql.NVarChar(50), b.ten_phong)
-        .input('vt', sql.NVarChar(30), b.vi_tri || '')
-        .input('sc', sql.Int, Number(b.suc_chua || 40))
-        .input('tt', sql.TinyInt, phongStatusInt(b.trang_thai))
-        .query('UPDATE dbo.PhongThucHanh SET TenPhong = @ten, ViTri = @vt, SucChua = @sc, TrangThai = @tt WHERE MaPhong = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'UPDATE')
+          .input('MaPhong', sql.NVarChar(10), id)
+          .input('TenPhong', sql.NVarChar(50), b.ten_phong)
+          .input('ViTri', sql.NVarChar(30), b.vi_tri || '')
+          .input('SucChua', sql.Int, Number(b.suc_chua || 40))
+          .input('TrangThai', sql.TinyInt, phongStatusInt(b.trang_thai))
+          .execute('dbo.sp_QuanLyPhongThucHanh');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async deletePhong(id) {
-      await pool.request().input('ma', sql.NVarChar(10), id).query('DELETE FROM dbo.PhongThucHanh WHERE MaPhong = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'DELETE')
+          .input('MaPhong', sql.NVarChar(10), id)
+          .execute('dbo.sp_QuanLyPhongThucHanh');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async maintenanceTransferRoom(id, b = {}) {
       const target = String(b.ma_phong_thay_the || '').trim();
@@ -674,11 +873,12 @@ async function createSqlServerStore() {
       }
       return `Đã đặt phòng ${id} sang Bảo trì và chuyển các buổi sắp tới sang ${target} (sp_ChuyenPhongKhiBaoTri).`;
     },
-    async suggestRoomsForRegistration({ maDangKy, ngay }) {
+    async suggestRoomsForRegistration({ maDangKy, ngay, _actor }) {
       const rReg = await pool.request().input('ma', sql.NVarChar(15), maDangKy)
         .query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const reg = rReg.recordset[0];
       if (!reg) throw new Error('Không tìm thấy bản đăng ký.');
+      await assertEmployeeOwnsSubject(_actor, reg.MaMonHoc);
       const isoNgay = toIsoDate(ngay) || toIsoDate(reg.NgayBatDau);
       const res = await pool.request()
         .input('MaDangKy', sql.NVarChar(15), maDangKy)
@@ -697,6 +897,7 @@ async function createSqlServerStore() {
     },
 
     async createBanDangKy(b) {
+      assertNotEmployee(b._actor, 'tạo mới');
       const tietBD = Number(b.tiet_bat_dau || 1);
       const tietKT = Number(b.tiet_ket_thuc || 3);
       if (tietKT < tietBD) throw new Error('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
@@ -716,7 +917,9 @@ async function createSqlServerStore() {
       const nbd = toIsoDate(b.ngay_bat_dau);
       const nkt = toIsoDate(b.ngay_ket_thuc);
       if (!nbd || !nkt) throw new Error('Ngày bắt đầu và ngày kết thúc không hợp lệ (định dạng dd/mm/yyyy).');
-      const thuLabel = b.thu_trong_tuan || 'Thứ 2';
+      const thuList = parseWeekdayList(b.thu_trong_tuan || 'Thứ 2');
+      const thuLabel = thuList.length > 0 ? thuList.join(', ') : 'Thứ 2';
+      const primaryThu = THU_TO_INT[thuList[0]] || 2;
       const tongSoBuoi = Number(b.tong_so_buoi || 6);
       validateScheduleRange(nbd, nkt, thuLabel, tongSoBuoi);
 
@@ -730,15 +933,16 @@ async function createSqlServerStore() {
           .input('tsb', sql.Int, tongSoBuoi)
           .input('nbd', sql.Date, nbd)
           .input('nkt', sql.Date, nkt)
-          .input('thu', sql.Int, THU_TO_INT[thuLabel] || 2)
+          .input('thu', sql.Int, primaryThu)
+          .input('dst', sql.NVarChar(50), thuLabel)
           .input('gv', sql.NVarChar(10), maGV)
           .input('lop', sql.NVarChar(10), maLop)
           .input('mh', sql.NVarChar(10), maMH)
           .query(`
             INSERT INTO dbo.BanDangKy (
               MaDangKy, NamHoc, HocKy, TietBatDauMongMuon, TietKetThucMongMuon, TongSoBuoi,
-              NgayBatDau, NgayKetThuc, ThuTrongTuan, NgayDangKy, TrangThai, MaGiaoVien, MaLop, MaMonHoc, MaTaiKhoanDuyet
-            ) VALUES (@ma, @nh, @hk, @tbd, @tkt, @tsb, @nbd, @nkt, @thu, GETDATE(), 0, @gv, @lop, @mh, NULL)
+              NgayBatDau, NgayKetThuc, ThuTrongTuan, DanhSachThu, NgayDangKy, TrangThai, MaGiaoVien, MaLop, MaMonHoc, MaTaiKhoanDuyet
+            ) VALUES (@ma, @nh, @hk, @tbd, @tkt, @tsb, @nbd, @nkt, @thu, @dst, GETDATE(), 0, @gv, @lop, @mh, NULL)
           `);
       } catch (err) {
         const allMsgs = [err.message, ...(err.precedingErrors || []).map(x => x.message)].join(' | ');
@@ -753,6 +957,7 @@ async function createSqlServerStore() {
     },
 
     async updateBanDangKy(id, b) {
+      assertNotEmployee(b._actor, 'chỉnh sửa');
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
@@ -767,7 +972,10 @@ async function createSqlServerStore() {
 
       const nextNbd = b.ngay_bat_dau ? toIsoDate(b.ngay_bat_dau) : existing.NgayBatDau;
       const nextNkt = b.ngay_ket_thuc ? toIsoDate(b.ngay_ket_thuc) : existing.NgayKetThuc;
-      const nextThuLabel = b.thu_trong_tuan || INT_TO_THU[existing.ThuTrongTuan] || 'Thứ 2';
+      const existingThuStr = (existing.DanhSachThu && String(existing.DanhSachThu).trim()) || INT_TO_THU[existing.ThuTrongTuan] || 'Thứ 2';
+      const nextThuList = parseWeekdayList(b.thu_trong_tuan || existingThuStr);
+      const nextThuLabel = nextThuList.length > 0 ? nextThuList.join(', ') : existingThuStr;
+      const nextPrimaryThu = THU_TO_INT[nextThuList[0]] || existing.ThuTrongTuan;
       const nextTsb = Number(b.tong_so_buoi || existing.TongSoBuoi);
       validateScheduleRange(nextNbd, nextNkt, nextThuLabel, nextTsb);
 
@@ -781,13 +989,14 @@ async function createSqlServerStore() {
           .input('tsb', sql.Int, nextTsb)
           .input('nbd', sql.Date, nextNbd)
           .input('nkt', sql.Date, nextNkt)
-          .input('thu', sql.Int, THU_TO_INT[nextThuLabel] || existing.ThuTrongTuan)
+          .input('thu', sql.Int, nextPrimaryThu)
+          .input('dst', sql.NVarChar(50), nextThuLabel)
           .input('lop', sql.NVarChar(10), lopRes.recordset[0]?.MaLop || existing.MaLop)
           .input('mh', sql.NVarChar(10), mhRes.recordset[0]?.MaMonHoc || existing.MaMonHoc)
           .query(`
             UPDATE dbo.BanDangKy
             SET NamHoc = @nh, HocKy = @hk, TietBatDauMongMuon = @tbd, TietKetThucMongMuon = @tkt,
-                TongSoBuoi = @tsb, NgayBatDau = @nbd, NgayKetThuc = @nkt, ThuTrongTuan = @thu,
+                TongSoBuoi = @tsb, NgayBatDau = @nbd, NgayKetThuc = @nkt, ThuTrongTuan = @thu, DanhSachThu = @dst,
                 MaLop = @lop, MaMonHoc = @mh,
                 TrangThaiXuLy = CASE WHEN TrangThaiXuLy IN (N'CHO_GV_SUA', N'CHO_ADMIN_TU_CHOI') THEN N'DA_SUA_GUI_LAI' ELSE TrangThaiXuLy END,
                 TruongLoi = NULL,
@@ -805,7 +1014,8 @@ async function createSqlServerStore() {
       }
     },
 
-    async deleteBanDangKy(id) {
+    async deleteBanDangKy(id, actor) {
+      assertNotEmployee(actor, 'xóa');
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
@@ -819,11 +1029,18 @@ async function createSqlServerStore() {
       await pool.request().input('ma', sql.NVarChar(15), id).query('DELETE FROM dbo.BanDangKy WHERE MaDangKy = @ma');
     },
 
-    async actionBanDangKy(id, action, reason) {
+    async actionBanDangKy(id, action, reason, actor) {
+      assertNotEmployee(actor, 'duyệt / từ chối / hủy');
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
-      if (!r.recordset[0]) throw new Error('Không tìm thấy bản đăng ký.');
+      const existing = r.recordset[0];
+      if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
       const statusMap = { approve: 1, reject: 2, cancel: 3 };
       const st = statusMap[action];
+      if (action === 'approve' && existing.TrangThaiXuLy === 'CHO_ADMIN_TU_CHOI') {
+        const e = new Error('Đơn này đã được nhân viên gửi đề nghị từ chối (quá hạn / chưa khắc phục), không thể duyệt — chỉ được phép Từ chối.');
+        e.statusCode = 400;
+        throw e;
+      }
       if (action === 'reject' && !String(reason || '').trim()) {
         throw new Error('Vui lòng nhập lý do từ chối.');
       }
@@ -839,6 +1056,7 @@ async function createSqlServerStore() {
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
+      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
       if (Number(existing.TrangThai) !== 0) {
         const e = new Error('Chỉ được gửi yêu cầu sửa đổi cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -863,6 +1081,7 @@ async function createSqlServerStore() {
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
+      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
       if (Number(existing.TrangThai) !== 0) {
         const e = new Error('Chỉ được gửi yêu cầu từ chối cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -894,6 +1113,7 @@ async function createSqlServerStore() {
         `);
       const reg = regRes.recordset[0];
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
+      await assertEmployeeOwnsSubject(b._actor, reg.MaMonHoc);
 
       const roomRes = await pool.request().input('mp', sql.NVarChar(10), b.ma_phong)
         .query('SELECT * FROM dbo.PhongThucHanh WHERE MaPhong = @mp');
@@ -920,7 +1140,7 @@ async function createSqlServerStore() {
         conflictFields.add('tiet_ket_thuc');
       }
 
-      const thuLabel = INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2';
+      const thuLabel = (reg.DanhSachThu && String(reg.DanhSachThu).trim()) ? String(reg.DanhSachThu).trim() : (INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2');
       const requestedBuoi = Number(b.so_buoi_can_xep || reg.TongSoBuoi);
       const dates = generateCandidateDates(
         b.ngay_bat_dau || reg.NgayBatDau,
@@ -975,6 +1195,7 @@ async function createSqlServerStore() {
         .query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const reg = regRes.recordset[0];
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
+      await assertEmployeeOwnsSubject(b._actor, reg.MaMonHoc);
       if (Number(reg.TrangThai) === 2 || Number(reg.TrangThai) === 3) {
         throw new Error(`Không thể xếp lịch cho đơn đang ở trạng thái ${bdkStatusText(reg.TrangThai)}.`);
       }
@@ -993,7 +1214,7 @@ async function createSqlServerStore() {
       const tietKT = Number(b.tiet_ket_thuc || 3);
       if (tietKT < tietBD) throw new Error('Khoảng tiết học không hợp lệ.');
 
-      const thuLabel = INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2';
+      const thuLabel = (reg.DanhSachThu && String(reg.DanhSachThu).trim()) ? String(reg.DanhSachThu).trim() : (INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2');
       const requestedBuoi = Number(b.so_buoi_can_xep || reg.TongSoBuoi);
       const dates = generateCandidateDates(
         b.ngay_bat_dau || reg.NgayBatDau,
@@ -1017,7 +1238,12 @@ async function createSqlServerStore() {
         if (c) throw new Error(`Xung đột lịch vào ngày ${formatDateVN(d)} với ${c.MaLichPhong} (${c.TenLop}).`);
       }
 
-      const maNV = String(b.nhan_vien_phu_trach || 'NV001').split(' - ')[0].trim() || 'NV001';
+      const nvBySubject = await pool.request()
+        .input('mh', sql.NVarChar(10), reg.MaMonHoc)
+        .query('SELECT TOP 1 MaNhanVien FROM dbo.NhanVien WHERE MaMonHocPhuTrach = @mh ORDER BY MaNhanVien');
+      const maNV = nvBySubject.recordset[0]?.MaNhanVien
+        || String(b.nhan_vien_phu_trach || 'NV001').split(' - ')[0].trim()
+        || 'NV001';
       const createdIds = [];
       for (const d of dates) {
         const maLP = await nextId('LichPhongThucHanh', 'MaLichPhong', 'LP', 3);
@@ -1051,6 +1277,7 @@ async function createSqlServerStore() {
     const iso = toIsoDate(b.ngay);
     const maNV = String(b.nhan_vien_phu_trach || '').split(' - ')[0].trim();
     if (!iso || !maNV) throw new Error('Vui lòng chọn Ngày và Nhân viên phụ trách.');
+    await assertEmployeeSelf(b._actor, maNV);
     const r = await pool.request()
       .input('NgayXacNhan', sql.Date, iso)
       .input('MaNhanVien', sql.NVarChar(10), maNV)
@@ -1060,9 +1287,14 @@ async function createSqlServerStore() {
   },
 
     async updateLichStatus(id, b) {
-      const r = await pool.request().input('id', sql.NVarChar(20), id).query('SELECT * FROM dbo.LichPhongThucHanh WHERE MaLichPhong = @id');
+      const r = await pool.request().input('id', sql.NVarChar(20), id).query(`
+        SELECT l.*, b.MaMonHoc
+        FROM dbo.LichPhongThucHanh l JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
+        WHERE l.MaLichPhong = @id
+      `);
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
+      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
       const newSt = b.trang_thai ? lichStatusInt(b.trang_thai) : Number(existing.TrangThai);
       const newNote = b.ghi_chu !== undefined ? b.ghi_chu : (existing.GhiChu || '');
 
@@ -1078,9 +1310,14 @@ async function createSqlServerStore() {
     },
 
     async rescheduleLich(id, b) {
-      const r = await pool.request().input('id', sql.NVarChar(20), id).query('SELECT * FROM dbo.LichPhongThucHanh WHERE MaLichPhong = @id');
+      const r = await pool.request().input('id', sql.NVarChar(20), id).query(`
+        SELECT l.*, b.MaMonHoc
+        FROM dbo.LichPhongThucHanh l JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
+        WHERE l.MaLichPhong = @id
+      `);
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
+      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
 
       const newPhong = b.ma_phong || existing.MaPhong;
       const newIso = b.ngay ? toIsoDate(b.ngay) : toIsoDate(existing.Ngay);
@@ -1095,7 +1332,15 @@ async function createSqlServerStore() {
         throw err;
       }
 
-      const maNV = b.nhan_vien_phu_trach ? String(b.nhan_vien_phu_trach).split(' - ')[0].trim() : existing.MaNhanVien;
+      const nvBySubject = await pool.request()
+        .input('dk', sql.NVarChar(15), existing.MaDangKy)
+        .query(`
+          SELECT TOP 1 nv.MaNhanVien
+          FROM dbo.BanDangKy b
+          JOIN dbo.NhanVien nv ON nv.MaMonHocPhuTrach = b.MaMonHoc
+          WHERE b.MaDangKy = @dk
+        `);
+      const maNV = nvBySubject.recordset[0]?.MaNhanVien || existing.MaNhanVien;
       const newSt = b.trang_thai ? lichStatusInt(b.trang_thai) : Number(existing.TrangThai);
       const newNote = b.ghi_chu !== undefined ? b.ghi_chu : (existing.GhiChu || '');
 
@@ -1131,29 +1376,49 @@ async function createSqlServerStore() {
 
     async createGiaoVien(b) {
       const ma = (b.ma_giao_vien || '').trim() || await nextId('GiaoVien', 'MaGiaoVien', 'GV', 3);
-      await pool.request()
-        .input('ma', sql.NVarChar(10), ma)
-        .input('ht', sql.NVarChar(50), b.ho_ten.trim())
-        .input('ns', sql.Date, toIsoDate(b.ngay_sinh))
-        .input('gt', sql.NVarChar(5), b.gioi_tinh || 'Nam')
-        .input('sdt', sql.NVarChar(15), b.so_dien_thoai || '')
-        .input('em', sql.NVarChar(50), b.email || '')
-        .input('bm', sql.NVarChar(12), b.ma_bo_mon || 'BM01')
-        .query('INSERT INTO dbo.GiaoVien (MaGiaoVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email, MaBoMon) VALUES (@ma, @ht, @ns, @gt, @sdt, @em, @bm)');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaGiaoVien', sql.NVarChar(10), ma)
+          .input('HoTen', sql.NVarChar(50), b.ho_ten.trim())
+          .input('NgaySinh', sql.Date, toIsoDate(b.ngay_sinh))
+          .input('GioiTinh', sql.NVarChar(5), b.gioi_tinh || 'Nam')
+          .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
+          .input('Email', sql.NVarChar(50), b.email || '')
+          .input('MaBoMon', sql.NVarChar(12), b.ma_bo_mon || 'BM01')
+          .execute('dbo.sp_QuanLyGiaoVien');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async updateGiaoVien(id, b) {
-      await pool.request()
-        .input('ma', sql.NVarChar(10), id)
-        .input('ht', sql.NVarChar(50), b.ho_ten)
-        .input('ns', sql.Date, toIsoDate(b.ngay_sinh))
-        .input('gt', sql.NVarChar(5), b.gioi_tinh || 'Nam')
-        .input('sdt', sql.NVarChar(15), b.so_dien_thoai || '')
-        .input('em', sql.NVarChar(50), b.email || '')
-        .input('bm', sql.NVarChar(12), b.ma_bo_mon || 'BM01')
-        .query('UPDATE dbo.GiaoVien SET HoTen = @ht, NgaySinh = @ns, GioiTinh = @gt, SoDienThoai = @sdt, Email = @em, MaBoMon = @bm WHERE MaGiaoVien = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'UPDATE')
+          .input('MaGiaoVien', sql.NVarChar(10), id)
+          .input('HoTen', sql.NVarChar(50), b.ho_ten)
+          .input('NgaySinh', sql.Date, toIsoDate(b.ngay_sinh))
+          .input('GioiTinh', sql.NVarChar(5), b.gioi_tinh || 'Nam')
+          .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
+          .input('Email', sql.NVarChar(50), b.email || '')
+          .input('MaBoMon', sql.NVarChar(12), b.ma_bo_mon || 'BM01')
+          .execute('dbo.sp_QuanLyGiaoVien');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async deleteGiaoVien(id) {
-      await pool.request().input('ma', sql.NVarChar(10), id).query('DELETE FROM dbo.GiaoVien WHERE MaGiaoVien = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'DELETE')
+          .input('MaGiaoVien', sql.NVarChar(10), id)
+          .execute('dbo.sp_QuanLyGiaoVien');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async createGiaoVienAccount(id) {
       const r = await pool.request().input('id', sql.NVarChar(10), id).query('SELECT * FROM dbo.GiaoVien WHERE MaGiaoVien = @id');
@@ -1166,37 +1431,69 @@ async function createSqlServerStore() {
       }
       const maTK = await nextId('TaiKhoan', 'MaTaiKhoan', 'TK', 3);
       const tenDN = id.toLowerCase();
-      await pool.request()
-        .input('tk', sql.NVarChar(20), maTK)
-        .input('un', sql.NVarChar(50), tenDN)
-        .input('gv', sql.NVarChar(10), id)
-        .query("INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (@tk, @un, @un, N'GiaoVien', GETDATE(), 1, @gv, NULL)");
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaTaiKhoan', sql.NVarChar(20), maTK)
+          .input('TenDangNhap', sql.NVarChar(50), tenDN)
+          .input('MatKhau', sql.NVarChar(100), tenDN)
+          .input('VaiTro', sql.NVarChar(30), 'GiaoVien')
+          .input('TrangThai', sql.Bit, 1)
+          .input('MaGiaoVien', sql.NVarChar(10), id)
+          .input('MaNhanVien', sql.NVarChar(10), null)
+          .execute('dbo.sp_QuanLyTaiKhoan');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
       return `Đã tạo tài khoản "${tenDN}" (mật khẩu: "${tenDN}").`;
     },
 
     async createNhanVien(b) {
       const ma = (b.ma_nhan_vien || '').trim() || await nextId('NhanVien', 'MaNhanVien', 'NV', 3);
-      await pool.request()
-        .input('ma', sql.NVarChar(10), ma)
-        .input('ht', sql.NVarChar(50), b.ho_ten.trim())
-        .input('ns', sql.Date, toIsoDate(b.ngay_sinh))
-        .input('gt', sql.NVarChar(5), b.gioi_tinh || 'Nam')
-        .input('sdt', sql.NVarChar(15), b.so_dien_thoai || '')
-        .input('em', sql.NVarChar(50), b.email || '')
-        .query('INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES (@ma, @ht, @ns, @gt, @sdt, @em)');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaNhanVien', sql.NVarChar(10), ma)
+          .input('HoTen', sql.NVarChar(50), b.ho_ten.trim())
+          .input('NgaySinh', sql.Date, toIsoDate(b.ngay_sinh))
+          .input('GioiTinh', sql.NVarChar(5), b.gioi_tinh || 'Nam')
+          .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
+          .input('Email', sql.NVarChar(50), b.email || '')
+          .input('MaMonHocPhuTrach', sql.NVarChar(10), b.ma_mon_hoc_phu_trach || null)
+          .execute('dbo.sp_QuanLyNhanVien');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async updateNhanVien(id, b) {
-      await pool.request()
-        .input('ma', sql.NVarChar(10), id)
-        .input('ht', sql.NVarChar(50), b.ho_ten)
-        .input('ns', sql.Date, toIsoDate(b.ngay_sinh))
-        .input('gt', sql.NVarChar(5), b.gioi_tinh || 'Nam')
-        .input('sdt', sql.NVarChar(15), b.so_dien_thoai || '')
-        .input('em', sql.NVarChar(50), b.email || '')
-        .query('UPDATE dbo.NhanVien SET HoTen = @ht, NgaySinh = @ns, GioiTinh = @gt, SoDienThoai = @sdt, Email = @em WHERE MaNhanVien = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'UPDATE')
+          .input('MaNhanVien', sql.NVarChar(10), id)
+          .input('HoTen', sql.NVarChar(50), b.ho_ten)
+          .input('NgaySinh', sql.Date, toIsoDate(b.ngay_sinh))
+          .input('GioiTinh', sql.NVarChar(5), b.gioi_tinh || 'Nam')
+          .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
+          .input('Email', sql.NVarChar(50), b.email || '')
+          .input('MaMonHocPhuTrach', sql.NVarChar(10), b.ma_mon_hoc_phu_trach || null)
+          .execute('dbo.sp_QuanLyNhanVien');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async deleteNhanVien(id) {
-      await pool.request().input('ma', sql.NVarChar(10), id).query('DELETE FROM dbo.NhanVien WHERE MaNhanVien = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'DELETE')
+          .input('MaNhanVien', sql.NVarChar(10), id)
+          .execute('dbo.sp_QuanLyNhanVien');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async createNhanVienAccount(id) {
       const r = await pool.request().input('id', sql.NVarChar(10), id).query('SELECT * FROM dbo.NhanVien WHERE MaNhanVien = @id');
@@ -1209,11 +1506,21 @@ async function createSqlServerStore() {
       }
       const maTK = await nextId('TaiKhoan', 'MaTaiKhoan', 'TK', 3);
       const tenDN = id.toLowerCase();
-      await pool.request()
-        .input('tk', sql.NVarChar(20), maTK)
-        .input('un', sql.NVarChar(50), tenDN)
-        .input('nv', sql.NVarChar(10), id)
-        .query("INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (@tk, @un, @un, N'NhanVien', GETDATE(), 1, NULL, @nv)");
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaTaiKhoan', sql.NVarChar(20), maTK)
+          .input('TenDangNhap', sql.NVarChar(50), tenDN)
+          .input('MatKhau', sql.NVarChar(100), tenDN)
+          .input('VaiTro', sql.NVarChar(30), 'NhanVien')
+          .input('TrangThai', sql.Bit, 1)
+          .input('MaGiaoVien', sql.NVarChar(10), null)
+          .input('MaNhanVien', sql.NVarChar(10), id)
+          .execute('dbo.sp_QuanLyTaiKhoan');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
       return `Đã tạo tài khoản "${tenDN}" (mật khẩu: "${tenDN}").`;
     },
 
@@ -1223,17 +1530,18 @@ async function createSqlServerStore() {
       const pw = b.mat_khau && b.mat_khau !== '******' ? b.mat_khau : un;
       try {
         await pool.request()
-          .input('ma', sql.NVarChar(20), ma)
-          .input('un', sql.NVarChar(50), un)
-          .input('pw', sql.NVarChar(100), pw)
-          .input('vt', sql.NVarChar(30), b.vai_tro || 'GiaoVien')
-          .input('tt', sql.Bit, taiKhoanStatusBit(b.trang_thai))
-          .input('gv', sql.NVarChar(10), b.ma_giao_vien || null)
-          .input('nv', sql.NVarChar(10), b.ma_nhan_vien || null)
-          .query('INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (@ma, @un, @pw, @vt, GETDATE(), @tt, @gv, @nv)');
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaTaiKhoan', sql.NVarChar(20), ma)
+          .input('TenDangNhap', sql.NVarChar(50), un)
+          .input('MatKhau', sql.NVarChar(100), pw)
+          .input('VaiTro', sql.NVarChar(30), b.vai_tro || 'GiaoVien')
+          .input('TrangThai', sql.Bit, taiKhoanStatusBit(b.trang_thai))
+          .input('MaGiaoVien', sql.NVarChar(10), b.ma_giao_vien || null)
+          .input('MaNhanVien', sql.NVarChar(10), b.ma_nhan_vien || null)
+          .execute('dbo.sp_QuanLyTaiKhoan');
       } catch (err) {
         const msg = err.precedingErrors?.[0]?.message || err.message || '';
-        const e = new Error(msg.includes('gắn đúng một hồ sơ') ? msg : err.message);
+        const e = new Error(msg);
         e.statusCode = 400;
         throw e;
       }
@@ -1245,74 +1553,162 @@ async function createSqlServerStore() {
       const pw = b.mat_khau && b.mat_khau !== '******' ? b.mat_khau : ex.MatKhau;
       try {
         await pool.request()
-          .input('ma', sql.NVarChar(20), id)
-          .input('un', sql.NVarChar(50), b.ten_dang_nhap)
-          .input('pw', sql.NVarChar(100), pw)
-          .input('vt', sql.NVarChar(30), b.vai_tro)
-          .input('tt', sql.Bit, taiKhoanStatusBit(b.trang_thai))
-          .input('gv', sql.NVarChar(10), b.ma_giao_vien || null)
-          .input('nv', sql.NVarChar(10), b.ma_nhan_vien || null)
-          .query('UPDATE dbo.TaiKhoan SET TenDangNhap = @un, MatKhau = @pw, VaiTro = @vt, TrangThai = @tt, MaGiaoVien = @gv, MaNhanVien = @nv WHERE MaTaiKhoan = @ma');
+          .input('Action', sql.NVarChar(20), 'UPDATE')
+          .input('MaTaiKhoan', sql.NVarChar(20), id)
+          .input('TenDangNhap', sql.NVarChar(50), b.ten_dang_nhap)
+          .input('MatKhau', sql.NVarChar(100), pw)
+          .input('VaiTro', sql.NVarChar(30), b.vai_tro)
+          .input('TrangThai', sql.Bit, taiKhoanStatusBit(b.trang_thai))
+          .input('MaGiaoVien', sql.NVarChar(10), b.ma_giao_vien || null)
+          .input('MaNhanVien', sql.NVarChar(10), b.ma_nhan_vien || null)
+          .execute('dbo.sp_QuanLyTaiKhoan');
       } catch (err) {
         const msg = err.precedingErrors?.[0]?.message || err.message || '';
-        const e = new Error(msg.includes('gắn đúng một hồ sơ') ? msg : err.message);
+        const e = new Error(msg);
         e.statusCode = 400;
         throw e;
       }
     },
     async toggleLockTaiKhoan(id) {
-      const r = await pool.request().input('ma', sql.NVarChar(20), id).query('SELECT * FROM dbo.TaiKhoan WHERE MaTaiKhoan = @ma');
-      if (!r.recordset[0]) throw new Error('Không tìm thấy tài khoản.');
-      await pool.request().input('ma', sql.NVarChar(20), id).query('UPDATE dbo.TaiKhoan SET TrangThai = CASE WHEN TrangThai = 1 THEN 0 ELSE 1 END WHERE MaTaiKhoan = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'TOGGLE_LOCK')
+          .input('MaTaiKhoan', sql.NVarChar(20), id)
+          .execute('dbo.sp_QuanLyTaiKhoan');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async deleteTaiKhoan(id) {
-      if (id === 'TK000') throw new Error('Không thể xóa tài khoản quản trị mặc định.');
-      await pool.request().input('ma', sql.NVarChar(20), id).query('DELETE FROM dbo.TaiKhoan WHERE MaTaiKhoan = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'DELETE')
+          .input('MaTaiKhoan', sql.NVarChar(20), id)
+          .execute('dbo.sp_QuanLyTaiKhoan');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
 
     async createMonHoc(b) {
       const ma = (b.ma_mon_hoc || '').trim() || await nextId('MonHoc', 'MaMonHoc', 'MH', 2);
-      await pool.request().input('ma', sql.NVarChar(10), ma).input('ten', sql.NVarChar(50), b.ten_mon_hoc)
-        .query('INSERT INTO dbo.MonHoc (MaMonHoc, TenMonHoc) VALUES (@ma, @ten)');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaMonHoc', sql.NVarChar(10), ma)
+          .input('TenMonHoc', sql.NVarChar(50), b.ten_mon_hoc)
+          .execute('dbo.sp_QuanLyMonHoc');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async updateMonHoc(id, b) {
-      await pool.request().input('ma', sql.NVarChar(10), id).input('ten', sql.NVarChar(50), b.ten_mon_hoc)
-        .query('UPDATE dbo.MonHoc SET TenMonHoc = @ten WHERE MaMonHoc = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'UPDATE')
+          .input('MaMonHoc', sql.NVarChar(10), id)
+          .input('TenMonHoc', sql.NVarChar(50), b.ten_mon_hoc)
+          .execute('dbo.sp_QuanLyMonHoc');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async deleteMonHoc(id) {
-      await pool.request().input('ma', sql.NVarChar(10), id).query('DELETE FROM dbo.MonHoc WHERE MaMonHoc = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'DELETE')
+          .input('MaMonHoc', sql.NVarChar(10), id)
+          .execute('dbo.sp_QuanLyMonHoc');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
 
     async createBoMon(b) {
       const ma = (b.ma_bo_mon || '').trim() || await nextId('BoMon', 'MaBoMon', 'BM', 2);
-      await pool.request().input('ma', sql.NVarChar(12), ma).input('ten', sql.NVarChar(50), b.ten_bo_mon).input('cm', sql.NVarChar(100), b.chuyen_mon || '')
-        .query('INSERT INTO dbo.BoMon (MaBoMon, TenBoMon, ChuyenMon) VALUES (@ma, @ten, @cm)');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaBoMon', sql.NVarChar(12), ma)
+          .input('TenBoMon', sql.NVarChar(50), b.ten_bo_mon)
+          .input('ChuyenMon', sql.NVarChar(100), b.chuyen_mon || '')
+          .execute('dbo.sp_QuanLyBoMon');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async updateBoMon(id, b) {
-      await pool.request().input('ma', sql.NVarChar(12), id).input('ten', sql.NVarChar(50), b.ten_bo_mon).input('cm', sql.NVarChar(100), b.chuyen_mon || '')
-        .query('UPDATE dbo.BoMon SET TenBoMon = @ten, ChuyenMon = @cm WHERE MaBoMon = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'UPDATE')
+          .input('MaBoMon', sql.NVarChar(12), id)
+          .input('TenBoMon', sql.NVarChar(50), b.ten_bo_mon)
+          .input('ChuyenMon', sql.NVarChar(100), b.chuyen_mon || '')
+          .execute('dbo.sp_QuanLyBoMon');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async deleteBoMon(id) {
-      await pool.request().input('ma', sql.NVarChar(12), id).query('DELETE FROM dbo.BoMon WHERE MaBoMon = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'DELETE')
+          .input('MaBoMon', sql.NVarChar(12), id)
+          .execute('dbo.sp_QuanLyBoMon');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
 
     async createLopHoc(b) {
       const ma = (b.ma_lop || '').trim() || await nextId('LopHoc', 'MaLop', 'L', 3);
-      await pool.request()
-        .input('ma', sql.NVarChar(10), ma).input('ten', sql.NVarChar(50), b.ten_lop)
-        .input('qs', sql.Int, Number(b.quan_so || 40)).input('lt', sql.NVarChar(50), b.lop_truong || '')
-        .input('sdt', sql.NVarChar(15), b.so_dien_thoai || '')
-        .query('INSERT INTO dbo.LopHoc (MaLop, TenLop, QuanSo, LopTruong, SoDienThoai) VALUES (@ma, @ten, @qs, @lt, @sdt)');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'INSERT')
+          .input('MaLop', sql.NVarChar(10), ma)
+          .input('TenLop', sql.NVarChar(50), b.ten_lop)
+          .input('QuanSo', sql.Int, Number(b.quan_so || 40))
+          .input('LopTruong', sql.NVarChar(50), b.lop_truong || '')
+          .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
+          .execute('dbo.sp_QuanLyLopHoc');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async updateLopHoc(id, b) {
-      await pool.request()
-        .input('ma', sql.NVarChar(10), id).input('ten', sql.NVarChar(50), b.ten_lop)
-        .input('qs', sql.Int, Number(b.quan_so || 40)).input('lt', sql.NVarChar(50), b.lop_truong || '')
-        .input('sdt', sql.NVarChar(15), b.so_dien_thoai || '')
-        .query('UPDATE dbo.LopHoc SET TenLop = @ten, QuanSo = @qs, LopTruong = @lt, SoDienThoai = @sdt WHERE MaLop = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'UPDATE')
+          .input('MaLop', sql.NVarChar(10), id)
+          .input('TenLop', sql.NVarChar(50), b.ten_lop)
+          .input('QuanSo', sql.Int, Number(b.quan_so || 40))
+          .input('LopTruong', sql.NVarChar(50), b.lop_truong || '')
+          .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
+          .execute('dbo.sp_QuanLyLopHoc');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
     async deleteLopHoc(id) {
-      await pool.request().input('ma', sql.NVarChar(10), id).query('DELETE FROM dbo.LopHoc WHERE MaLop = @ma');
+      try {
+        await pool.request()
+          .input('Action', sql.NVarChar(20), 'DELETE')
+          .input('MaLop', sql.NVarChar(10), id)
+          .execute('dbo.sp_QuanLyLopHoc');
+      } catch (err) {
+        const e = new Error(err.precedingErrors?.[0]?.message || err.message);
+        e.statusCode = 400; throw e;
+      }
     },
 
     async computeStats(filters = {}) {

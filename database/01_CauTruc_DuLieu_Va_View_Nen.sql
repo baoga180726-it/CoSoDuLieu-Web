@@ -65,13 +65,19 @@ GO
 
 IF OBJECT_ID(N'dbo.NhanVien', N'U') IS NULL
 CREATE TABLE dbo.NhanVien (
-    MaNhanVien  NVARCHAR(10) NOT NULL PRIMARY KEY,
-    HoTen       NVARCHAR(50) NOT NULL,
-    NgaySinh    DATE         NULL,
-    GioiTinh    NVARCHAR(5)  NULL,
-    SoDienThoai NVARCHAR(15) NULL,
-    Email       NVARCHAR(50) NULL
+    MaNhanVien        NVARCHAR(10) NOT NULL PRIMARY KEY,
+    HoTen             NVARCHAR(50) NOT NULL,
+    NgaySinh          DATE         NULL,
+    GioiTinh          NVARCHAR(5)  NULL,
+    SoDienThoai       NVARCHAR(15) NULL,
+    Email             NVARCHAR(50) NULL,
+    MaMonHocPhuTrach  NVARCHAR(10) NULL,
+    CONSTRAINT FK_NhanVien_MonHoc FOREIGN KEY (MaMonHocPhuTrach) REFERENCES dbo.MonHoc(MaMonHoc)
 );
+GO
+
+IF COL_LENGTH(N'dbo.NhanVien', N'MaMonHocPhuTrach') IS NULL
+    ALTER TABLE dbo.NhanVien ADD MaMonHocPhuTrach NVARCHAR(10) NULL;
 GO
 
 IF OBJECT_ID(N'dbo.TaiKhoan', N'U') IS NULL
@@ -124,6 +130,8 @@ IF COL_LENGTH(N'dbo.BanDangKy', N'TruongLoi') IS NULL
     ALTER TABLE dbo.BanDangKy ADD TruongLoi NVARCHAR(200) NULL;
 IF COL_LENGTH(N'dbo.BanDangKy', N'NoiDungYeuCauSua') IS NULL
     ALTER TABLE dbo.BanDangKy ADD NoiDungYeuCauSua NVARCHAR(500) NULL;
+IF COL_LENGTH(N'dbo.BanDangKy', N'DanhSachThu') IS NULL
+    ALTER TABLE dbo.BanDangKy ADD DanhSachThu NVARCHAR(50) NULL;
 GO
 
 IF OBJECT_ID(N'dbo.LichPhongThucHanh', N'U') IS NULL
@@ -250,17 +258,20 @@ GO
 
 IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien)
 BEGIN
-    INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES
-    (N'NV001', N'Nguyễn Văn An',     '1985-12-03', N'Nam', N'0912345001', N'nv1@mta.edu.vn'),
-    (N'NV002', N'Lê Thị Bình',       '1992-07-21', N'Nữ',  N'0912345002', N'nv2@mta.edu.vn'),
-    (N'NV003', N'Hoàng Mạnh Cường',  '1990-09-15', N'Nam', N'0912345003', N'nv3@mta.edu.vn'),
-    (N'NV004', N'Trần Thùy Dung',    '1994-11-09', N'Nữ',  N'0912345004', N'nv4@mta.edu.vn'),
-    (N'NV005', N'Phạm Đức Duy',      '1989-02-18', N'Nam', N'0912345005', N'nv5@mta.edu.vn'),
-    (N'NV006', N'Võ Minh Hải',       '1991-06-12', N'Nam', N'0912345006', N'nv6@mta.edu.vn'),
-    (N'NV007', N'Bùi Thu Hiền',      '1995-04-25', N'Nữ',  N'0912345007', N'nv7@mta.edu.vn'),
-    (N'NV008', N'Đinh Quang Khải',   '1988-10-06', N'Nam', N'0912345008', N'nv8@mta.edu.vn'),
-    (N'NV009', N'Mai Phương Linh',   '1996-01-14', N'Nữ',  N'0912345009', N'nv9@mta.edu.vn'),
-    (N'NV010', N'Nguyễn Thành Long', '1993-08-29', N'Nam', N'0912345010', N'nv10@mta.edu.vn');
+    INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email, MaMonHocPhuTrach) VALUES
+    (N'NV001', N'Nguyễn Văn An',     '1985-12-03', N'Nam', N'0912345001', N'nv1@mta.edu.vn',  N'MH01'),
+    (N'NV002', N'Lê Thị Bình',       '1992-07-21', N'Nữ',  N'0912345002', N'nv2@mta.edu.vn',  N'MH07'),
+    (N'NV003', N'Hoàng Mạnh Cường',  '1990-09-15', N'Nam', N'0912345003', N'nv3@mta.edu.vn',  N'MH03'),
+    (N'NV004', N'Trần Thùy Dung',    '1994-11-09', N'Nữ',  N'0912345004', N'nv4@mta.edu.vn',  N'MH11'),
+    (N'NV005', N'Phạm Đức Duy',      '1989-02-18', N'Nam', N'0912345005', N'nv5@mta.edu.vn',  N'MH02'),
+    (N'NV006', N'Võ Minh Hải',       '1991-06-12', N'Nam', N'0912345006', N'nv6@mta.edu.vn',  N'MH04'),
+    (N'NV007', N'Bùi Thu Hiền',      '1995-04-25', N'Nữ',  N'0912345007', N'nv7@mta.edu.vn',  N'MH09'),
+    (N'NV008', N'Đinh Quang Khải',   '1988-10-06', N'Nam', N'0912345008', N'nv8@mta.edu.vn',  N'MH05'),
+    (N'NV009', N'Mai Phương Linh',   '1996-01-14', N'Nữ',  N'0912345009', N'nv9@mta.edu.vn',  N'MH12'),
+    (N'NV010', N'Nguyễn Thành Long', '1993-08-29', N'Nam', N'0912345010', N'nv10@mta.edu.vn', N'MH06'),
+    (N'NV011', N'Đỗ Minh Quân',      '1991-05-14', N'Nam', N'0912345011', N'nv11@mta.edu.vn', N'MH08'),
+    (N'NV012', N'Trương Thu Trang',  '1995-03-08', N'Nữ',  N'0912345012', N'nv12@mta.edu.vn', N'MH10'),
+    (N'NV013', N'Phan Quang Vinh',   '1992-11-22', N'Nam', N'0912345013', N'nv13@mta.edu.vn', N'MH13');
 END
 GO
 
@@ -292,7 +303,10 @@ BEGIN
     (N'TK022', N'nv7',   N'nv7',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV007'),
     (N'TK023', N'nv8',   N'nv8',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV008'),
     (N'TK024', N'nv9',   N'nv9',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV009'),
-    (N'TK025', N'nv10',  N'nv10', N'NhanVien',       '2024-12-10', 1, NULL, N'NV010');
+    (N'TK025', N'nv10',  N'nv10', N'NhanVien',       '2024-12-10', 1, NULL, N'NV010'),
+    (N'TK026', N'nv11',  N'nv11', N'NhanVien',       '2024-12-10', 1, NULL, N'NV011'),
+    (N'TK027', N'nv12',  N'nv12', N'NhanVien',       '2024-12-10', 1, NULL, N'NV012'),
+    (N'TK028', N'nv13',  N'nv13', N'NhanVien',       '2024-12-10', 1, NULL, N'NV013');
 END
 GO
 
@@ -317,11 +331,20 @@ BEGIN
     INSERT INTO dbo.LichPhongThucHanh (
         MaLichPhong, Ngay, TietBatDau, TietKetThuc, TrangThai, GhiChu, MaDangKy, MaPhong, MaNhanVien
     ) VALUES
-    (N'LP001', '2026-01-05', 1, 3, 1, N'Đầy đủ máy hoạt động tốt', N'BDK001', N'PH01', N'NV001'),
-    (N'LP002', '2026-01-12', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV001'),
-    (N'LP003', '2026-01-19', 1, 3, 0, N'',                          N'BDK001', N'PH01', N'NV002'),
-    (N'LP004', '2026-01-06', 7, 9, 0, N'Chờ Trưởng TT duyệt',       N'BDK002', N'PH03', N'NV001'),
-    (N'LP005', '2026-01-13', 7, 9, 2, N'Dời sang tuần kế tiếp',     N'BDK002', N'PH03', N'NV003');
+    (N'LP001', '2026-01-05', 1, 3, 1, N'Đầy đủ máy hoạt động tốt', N'BDK001', N'PH01', N'NV003'),
+    (N'LP002', '2026-01-12', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP003', '2026-01-19', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP004', '2026-01-06', 7, 9, 1, N'Chờ Trưởng TT duyệt',       N'BDK002', N'PH03', N'NV005'),
+    (N'LP005', '2026-01-13', 7, 9, 2, N'Dời sang tuần kế tiếp',     N'BDK002', N'PH03', N'NV005'),
+    (N'LP021', '2026-01-26', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP022', '2026-02-02', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP023', '2026-02-09', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP024', '2026-02-16', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP025', '2026-02-23', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP026', '2026-03-02', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP027', '2026-03-09', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP028', '2026-03-16', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003'),
+    (N'LP029', '2026-03-23', 1, 3, 1, N'',                          N'BDK001', N'PH01', N'NV003');
 END
 GO
 
@@ -455,11 +478,52 @@ AFTER INSERT, UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF EXISTS (SELECT 1 FROM inserted WHERE NgayBatDau > NgayKetThuc)
+    IF NOT EXISTS (SELECT 1 FROM deleted) OR UPDATE(NgayBatDau) OR UPDATE(NgayKetThuc)
     BEGIN
-        RAISERROR(N'Vi phạm ràng buộc ngày: Ngày bắt đầu không được lớn hơn ngày kết thúc!', 16, 1);
-        ROLLBACK TRANSACTION;
-        RETURN;
+        IF EXISTS (SELECT 1 FROM inserted WHERE NgayBatDau > NgayKetThuc)
+        BEGIN
+            RAISERROR(N'Vi phạm ràng buộc ngày: Ngày bắt đầu không được lớn hơn ngày kết thúc!', 16, 1);
+            ROLLBACK TRANSACTION;
+            RETURN;
+        END
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM deleted) OR UPDATE(TietBatDauMongMuon) OR UPDATE(TietKetThucMongMuon)
+    BEGIN
+        IF EXISTS (
+            SELECT 1 FROM inserted
+            WHERE TietBatDauMongMuon < 1 OR TietBatDauMongMuon > 12
+               OR TietKetThucMongMuon < 1 OR TietKetThucMongMuon > 12
+               OR TietBatDauMongMuon > TietKetThucMongMuon
+        )
+        BEGIN
+            RAISERROR(N'Vi phạm ràng buộc tiết học: Tiết bắt đầu và tiết kết thúc phải từ 1 đến 12 và tiết bắt đầu phải nhỏ hơn hoặc bằng tiết kết thúc!', 16, 1);
+            ROLLBACK TRANSACTION;
+            RETURN;
+        END
+    END
+END
+GO
+
+CREATE OR ALTER TRIGGER dbo.trg_LichPhong_KiemTraTiet
+ON dbo.LichPhongThucHanh
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF NOT EXISTS (SELECT 1 FROM deleted) OR UPDATE(TietBatDau) OR UPDATE(TietKetThuc)
+    BEGIN
+        IF EXISTS (
+            SELECT 1 FROM inserted
+            WHERE TietBatDau < 1 OR TietBatDau > 12
+               OR TietKetThuc < 1 OR TietKetThuc > 12
+               OR TietBatDau > TietKetThuc
+        )
+        BEGIN
+            RAISERROR(N'Vi phạm ràng buộc tiết học: Tiết bắt đầu và tiết kết thúc phải từ 1 đến 12 và tiết bắt đầu phải nhỏ hơn hoặc bằng tiết kết thúc!', 16, 1);
+            ROLLBACK TRANSACTION;
+            RETURN;
+        END
     END
 END
 GO

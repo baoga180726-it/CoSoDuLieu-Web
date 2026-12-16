@@ -54,7 +54,8 @@ function ensureDb() {
       ngay_sinh TEXT NOT NULL,
       gioi_tinh TEXT NOT NULL,
       so_dien_thoai TEXT NOT NULL,
-      email TEXT NOT NULL
+      email TEXT NOT NULL,
+      ma_mon_hoc_phu_trach TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS tai_khoan (
@@ -146,6 +147,10 @@ function ensureDb() {
   if (!bdkCols.includes('noi_dung_yeu_cau_sua')) {
     db.exec("ALTER TABLE ban_dang_ky ADD COLUMN noi_dung_yeu_cau_sua TEXT NOT NULL DEFAULT ''");
   }
+  const nvCols = db.prepare('PRAGMA table_info(nhan_vien)').all().map(c => c.name);
+  if (!nvCols.includes('ma_mon_hoc_phu_trach')) {
+    db.exec("ALTER TABLE nhan_vien ADD COLUMN ma_mon_hoc_phu_trach TEXT NOT NULL DEFAULT ''");
+  }
 
   const count = db.prepare('SELECT COUNT(*) AS c FROM tai_khoan').get().c;
   if (count === 0) {
@@ -223,20 +228,23 @@ function seedDatabase(db) {
     const insGV = db.prepare('INSERT INTO giao_vien (ma_giao_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_bo_mon) VALUES (?, ?, ?, ?, ?, ?, ?)');
     giaoVienRows.forEach(r => insGV.run(...r));
 
-    // 10 Nhân viên (NV001 - NV010)
+    // 13 Nhân viên (NV001 - NV013), mỗi nhân viên phụ trách 1 môn học (MH01 - MH13)
     const nhanVienRows = [
-      ['NV001', 'Nguyễn Văn An', '03/12/1985', 'Nam', '0912345001', 'nv1@mta.edu.vn'],
-      ['NV002', 'Lê Thị Bình', '21/07/1992', 'Nữ', '0912345002', 'nv2@mta.edu.vn'],
-      ['NV003', 'Hoàng Mạnh Cường', '15/09/1990', 'Nam', '0912345003', 'nv3@mta.edu.vn'],
-      ['NV004', 'Trần Thùy Dung', '09/11/1994', 'Nữ', '0912345004', 'nv4@mta.edu.vn'],
-      ['NV005', 'Phạm Đức Duy', '18/02/1989', 'Nam', '0912345005', 'nv5@mta.edu.vn'],
-      ['NV006', 'Võ Minh Hải', '12/06/1991', 'Nam', '0912345006', 'nv6@mta.edu.vn'],
-      ['NV007', 'Bùi Thu Hiền', '25/04/1995', 'Nữ', '0912345007', 'nv7@mta.edu.vn'],
-      ['NV008', 'Đinh Quang Khải', '06/10/1988', 'Nam', '0912345008', 'nv8@mta.edu.vn'],
-      ['NV009', 'Mai Phương Linh', '14/01/1996', 'Nữ', '0912345009', 'nv9@mta.edu.vn'],
-      ['NV010', 'Nguyễn Thành Long', '29/08/1993', 'Nam', '0912345010', 'nv10@mta.edu.vn']
+      ['NV001', 'Nguyễn Văn An', '03/12/1985', 'Nam', '0912345001', 'nv1@mta.edu.vn', 'MH01'],
+      ['NV002', 'Lê Thị Bình', '21/07/1992', 'Nữ', '0912345002', 'nv2@mta.edu.vn', 'MH07'],
+      ['NV003', 'Hoàng Mạnh Cường', '15/09/1990', 'Nam', '0912345003', 'nv3@mta.edu.vn', 'MH03'],
+      ['NV004', 'Trần Thùy Dung', '09/11/1994', 'Nữ', '0912345004', 'nv4@mta.edu.vn', 'MH11'],
+      ['NV005', 'Phạm Đức Duy', '18/02/1989', 'Nam', '0912345005', 'nv5@mta.edu.vn', 'MH02'],
+      ['NV006', 'Võ Minh Hải', '12/06/1991', 'Nam', '0912345006', 'nv6@mta.edu.vn', 'MH04'],
+      ['NV007', 'Bùi Thu Hiền', '25/04/1995', 'Nữ', '0912345007', 'nv7@mta.edu.vn', 'MH09'],
+      ['NV008', 'Đinh Quang Khải', '06/10/1988', 'Nam', '0912345008', 'nv8@mta.edu.vn', 'MH05'],
+      ['NV009', 'Mai Phương Linh', '14/01/1996', 'Nữ', '0912345009', 'nv9@mta.edu.vn', 'MH12'],
+      ['NV010', 'Nguyễn Thành Long', '29/08/1993', 'Nam', '0912345010', 'nv10@mta.edu.vn', 'MH06'],
+      ['NV011', 'Đỗ Minh Quân', '14/05/1991', 'Nam', '0912345011', 'nv11@mta.edu.vn', 'MH08'],
+      ['NV012', 'Trương Thu Trang', '08/03/1995', 'Nữ', '0912345012', 'nv12@mta.edu.vn', 'MH10'],
+      ['NV013', 'Phan Quang Vinh', '22/11/1992', 'Nam', '0912345013', 'nv13@mta.edu.vn', 'MH13']
     ];
-    const insNV = db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email) VALUES (?, ?, ?, ?, ?, ?)');
+    const insNV = db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_mon_hoc_phu_trach) VALUES (?, ?, ?, ?, ?, ?, ?)');
     nhanVienRows.forEach(r => insNV.run(...r));
 
     // Tài khoản: admin (123), gv1..gv15 (pass gv1..gv15), nv1..nv10 (pass nv1..nv10)
@@ -263,7 +271,7 @@ function seedDatabase(db) {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     [
-      ['BDK001', '2025-2026', '1', 'Nguyễn Minh Anh', 'CNTT-K40A', 38, 'Cơ sở dữ liệu', 'Thứ 2', '1 - 3', '05/01/2026', '23/03/2026', 12, 3, 'Đã duyệt (1)', '20/12/2025', '24/12/2025', ''],
+      ['BDK001', '2025-2026', '1', 'Nguyễn Minh Anh', 'CNTT-K40A', 38, 'Cơ sở dữ liệu', 'Thứ 2', '1 - 3', '05/01/2026', '23/03/2026', 12, 12, 'Đã duyệt (1)', '20/12/2025', '24/12/2025', ''],
       ['BDK002', '2025-2026', '1', 'Nguyễn Minh Anh', 'CNTT-K40B', 36, 'Lập trình C++', 'Thứ 3', '7 - 9', '06/01/2026', '10/02/2026', 6, 2, 'Chờ duyệt (0)', '21/12/2025', '', ''],
       ['BDK003', '2025-2026', '1', 'Trần Thu Hà', 'HTTT-K41', 42, 'Cơ sở dữ liệu', 'Thứ 4', '4 - 6', '07/01/2026', '18/03/2026', 10, 0, 'Chờ duyệt (0)', '22/12/2025', '', ''],
       ['BDK004', '2025-2026', '1', 'Lê Văn Cường', 'ATTT-K40', 32, 'An toàn mạng', 'Thứ 5', '1 - 4', '08/01/2026', '12/02/2026', 6, 0, 'Từ chối (2)', '22/12/2025', '25/12/2025', 'Trùng lịch bảo trì phòng Lab Mạng'],
@@ -278,11 +286,20 @@ function seedDatabase(db) {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     [
-      ['LP001', 'BDK001', '05/01/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV001 - Nguyễn Văn An', 'Đã sử dụng (1)', 'Đầy đủ máy hoạt động tốt'],
-      ['LP002', 'BDK001', '12/01/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV001 - Nguyễn Văn An', 'Đã sử dụng (1)', ''],
-      ['LP003', 'BDK001', '19/01/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV002 - Lê Thị Bình', 'Chưa diễn ra (0)', ''],
-      ['LP004', 'BDK002', '06/01/2026', 7, 9, 3, 'PH03', 'CNTT-K40B', 'Lập trình C++', 'Nguyễn Minh Anh', 'NV001 - Nguyễn Văn An', 'Chưa diễn ra (0)', 'Chờ Trưởng TT duyệt'],
-      ['LP005', 'BDK002', '13/01/2026', 7, 9, 3, 'PH03', 'CNTT-K40B', 'Lập trình C++', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Hủy / Dời (2)', 'Dời sang tuần kế tiếp']
+      ['LP001', 'BDK001', '05/01/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', 'Đầy đủ máy hoạt động tốt'],
+      ['LP002', 'BDK001', '12/01/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP003', 'BDK001', '19/01/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP004', 'BDK002', '06/01/2026', 7, 9, 3, 'PH03', 'CNTT-K40B', 'Lập trình C++', 'Nguyễn Minh Anh', 'NV005 - Phạm Đức Duy', 'Đã sử dụng (1)', 'Chờ Trưởng TT duyệt'],
+      ['LP005', 'BDK002', '13/01/2026', 7, 9, 3, 'PH03', 'CNTT-K40B', 'Lập trình C++', 'Nguyễn Minh Anh', 'NV005 - Phạm Đức Duy', 'Hủy / Dời (2)', 'Dời sang tuần kế tiếp'],
+      ['LP021', 'BDK001', '26/01/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP022', 'BDK001', '02/02/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP023', 'BDK001', '09/02/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP024', 'BDK001', '16/02/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP025', 'BDK001', '23/02/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP026', 'BDK001', '02/03/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP027', 'BDK001', '09/03/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP028', 'BDK001', '16/03/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', ''],
+      ['LP029', 'BDK001', '23/03/2026', 1, 3, 3, 'PH01', 'CNTT-K40A', 'Cơ sở dữ liệu', 'Nguyễn Minh Anh', 'NV003 - Hoàng Mạnh Cường', 'Đã sử dụng (1)', '']
     ].forEach(r => insLP.run(...r));
 
     const insLS = db.prepare(`

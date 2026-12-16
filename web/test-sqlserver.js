@@ -42,8 +42,8 @@ async function run() {
     const boot = await req('/api/bootstrap');
     assert.equal(boot.status, 200);
     assert.equal(boot.json.data.giaoVien.length, 15);
-    assert.equal(boot.json.data.nhanVien.length, 10);
-    assert.equal(boot.json.data.taiKhoan.length, 26);
+    assert.equal(boot.json.data.nhanVien.length, 13);
+    assert.equal(boot.json.data.taiKhoan.length, 29);
 
     const loginAdmin = await req('/api/login', {
       method: 'POST',
@@ -123,24 +123,7 @@ async function run() {
     assert.equal(badReg.status, 400);
     assert.ok(badReg.json.error.includes('Ngày bắt đầu không được lớn hơn ngày kết thúc'));
 
-    // Conflict check detects capacity violation and returns conflictFields
-    const badChk = await req('/api/xep-lich/check', {
-      method: 'POST',
-      body: JSON.stringify({
-        ma_dang_ky: 'BDK003',
-        ma_phong: 'PH01',
-        ngay_bat_dau: '07/01/2026',
-        ngay_ket_thuc: '18/03/2026',
-        tiet_bat_dau: 4,
-        tiet_ket_thuc: 6
-      })
-    });
-    assert.equal(badChk.status, 200);
-    assert.equal(badChk.json.valid, false);
-    assert.ok(badChk.json.message.includes('Sức chứa phòng'));
-    assert.ok(badChk.json.conflictFields.includes('ten_lop'));
-
-    // Full revision/resubmit/reject workflow test on temporary BDK
+    // Full revision/resubmit/reject + capacity check + suggest-rooms test on temporary BDK (HTTT-K41 = 42 SV)
     const wfCreate = await req('/api/ban-dang-ky', {
       method: 'POST',
       body: JSON.stringify({
@@ -159,6 +142,81 @@ async function run() {
     });
     assert.equal(wfCreate.status, 201);
     const wfMa = wfCreate.json.ma_dang_ky;
+
+    // Conflict check detects capacity violation (PH01 has 40 < 42 SV) and returns conflictFields
+    const badChk = await req('/api/xep-lich/check', {
+      method: 'POST',
+      body: JSON.stringify({
+        ma_dang_ky: wfMa,
+        ma_phong: 'PH01',
+        ngay_bat_dau: '02/06/2026',
+        ngay_ket_thuc: '16/06/2026',
+        tiet_bat_dau: 1,
+        tiet_ket_thuc: 3
+      })
+    });
+    assert.equal(badChk.status, 200);
+    assert.equal(badChk.json.valid, false);
+    assert.ok(badChk.json.message.includes('Sức chứa phòng'));
+    assert.ok(badChk.json.conflictFields.includes('ten_lop'));
+
+    // Suggest rooms (sp_TimPhongPhuHopChoDangKy) & tkBoMon
+    const suggest = await req(`/api/xep-lich/suggest-rooms?maDangKy=${wfMa}&ngay=02/06/2026`);
+    assert.equal(suggest.status, 200);
+    assert.ok(Array.isArray(suggest.json.rooms) && suggest.json.rooms.length > 0);
+    assert.ok(Array.isArray(stats.json.stats.tkBoMon) && stats.json.stats.tkBoMon.length === 5);
+
+    // Verify LP005 stays Hủy / Dời (2), past sessions are Đã sử dụng (1), and staff assigned by subject
+    const lp005 = boot.json.data.lichPhong.find(l => l.ma_lich_phong === 'LP005');
+    assert.ok(lp005 && lp005.trang_thai === 'Hủy / Dời (2)');
+    assert.equal(lp005.nhan_vien_phu_trach, 'NV005 - Phạm Đức Duy');
+    const lp015 = boot.json.data.lichPhong.find(l => l.ma_lich_phong === 'LP015');
+    assert.ok(lp015 && lp015.trang_thai === 'Đã sử dụng (1)');
+    assert.equal(lp015.nhan_vien_phu_trach, 'NV007 - Bùi Thu Hiền');
+    const lp016 = boot.json.data.lichPhong.find(l => l.ma_lich_phong === 'LP016');
+    assert.ok(lp016 && lp016.trang_thai === 'Chưa diễn ra (0)');
+
+    // Employee subject-ownership authorization checks:
+    // NV001 (nv1) owns MH01 (Lập trình C) -> MUST be blocked (403) on BDK001 (MH03) / wfMa (MH03) / LP016 (MH09)
+    const nv1Headers = { 'X-Actor-Username': 'nv1', 'X-Actor-Role': 'NhanVien', 'X-Actor-MaHoSo': 'NV001' };
+    const nv3Headers = { 'X-Actor-Username': 'nv3', 'X-Actor-Role': 'NhanVien', 'X-Actor-MaHoSo': 'NV003' };
+
+    const deniedCheck = await req('/api/xep-lich/check', {
+      method: 'POST',
+      headers: nv1Headers,
+      body: JSON.stringify({ ma_dang_ky: wfMa, ma_phong: 'PH02', ngay_bat_dau: '02/06/2026', ngay_ket_thuc: '16/06/2026', tiet_bat_dau: 1, tiet_ket_thuc: 3 })
+    });
+    assert.equal(deniedCheck.status, 403);
+
+    const deniedRev = await req(`/api/ban-dang-ky/${wfMa}/request-revision`, {
+      method: 'POST',
+      headers: nv1Headers,
+      body: JSON.stringify({ truong_loi: ['ten_lop'], noi_dung_yeu_cau_sua: 'Test' })
+    });
+    assert.equal(deniedRev.status, 403);
+
+    const deniedStatus = await req('/api/lich-phong/LP016/status', {
+      method: 'PUT',
+      headers: nv1Headers,
+      body: JSON.stringify({ trang_thai: 'Đã sử dụng (1)', ghi_chu: '' })
+    });
+    assert.equal(deniedStatus.status, 403);
+
+    const deniedConfirmOther = await req('/api/lich-phong/confirm-day', {
+      method: 'POST',
+      headers: nv1Headers,
+      body: JSON.stringify({ ngay: '17/12/2026', nhan_vien_phu_trach: 'NV007 - Bùi Thu Hiền' })
+    });
+    assert.equal(deniedConfirmOther.status, 403);
+
+    // NV003 (nv3) owns MH03 (Cơ sở dữ liệu) -> ALLOWED (200) on wfMa (MH03)
+    const allowedCheck = await req('/api/xep-lich/check', {
+      method: 'POST',
+      headers: nv3Headers,
+      body: JSON.stringify({ ma_dang_ky: wfMa, ma_phong: 'PH02', ngay_bat_dau: '02/06/2026', ngay_ket_thuc: '16/06/2026', tiet_bat_dau: 1, tiet_ket_thuc: 3 })
+    });
+    assert.equal(allowedCheck.status, 200);
+    assert.equal(allowedCheck.json.valid, true);
 
     // 1) Employee cannot request reject before requesting revision
     const earlyReject = await req(`/api/ban-dang-ky/${wfMa}/request-reject`, { method: 'POST', body: '{}' });
@@ -222,13 +280,7 @@ async function run() {
     const wfDel = await req(`/api/ban-dang-ky/${wfMa}`, { method: 'DELETE' });
     assert.equal(wfDel.status, 200);
 
-    // 6) Suggest rooms (sp_TimPhongPhuHopChoDangKy) & tkBoMon
-    const suggest = await req('/api/xep-lich/suggest-rooms?maDangKy=BDK003&ngay=07/01/2026');
-    assert.equal(suggest.status, 200);
-    assert.ok(Array.isArray(suggest.json.rooms) && suggest.json.rooms.length > 0);
-    assert.ok(Array.isArray(stats.json.stats.tkBoMon) && stats.json.stats.tkBoMon.length === 5);
-
-    // 7) Verify & execute ALL 40 SQL & T-SQL catalog items against SQL Server
+    // 6) Verify & execute ALL 40 SQL & T-SQL catalog items against SQL Server
     const cat = await req('/api/sql-catalog');
     assert.equal(cat.status, 200);
     assert.equal(cat.json.items.length, 40);
