@@ -302,7 +302,9 @@ async function createSqlServerStore() {
     IF COL_LENGTH(N'dbo.BanDangKy', N'TruongLoi') IS NULL
       ALTER TABLE dbo.BanDangKy ADD TruongLoi NVARCHAR(200) NULL;
     IF COL_LENGTH(N'dbo.BanDangKy', N'NoiDungYeuCauSua') IS NULL
-      ALTER TABLE dbo.BanDangKy ADD NoiDungYeuCauSua NVARCHAR(500) NULL;
+      ALTER TABLE dbo.BanDangKy ADD NoiDungYeuCauSua NVARCHAR(1500) NULL;
+    ELSE IF COL_LENGTH(N'dbo.BanDangKy', N'NoiDungYeuCauSua') < 3000
+      ALTER TABLE dbo.BanDangKy ALTER COLUMN NoiDungYeuCauSua NVARCHAR(1500) NULL;
     IF COL_LENGTH(N'dbo.BanDangKy', N'DanhSachThu') IS NULL
       ALTER TABLE dbo.BanDangKy ADD DanhSachThu NVARCHAR(200) NULL;
     ELSE IF COL_LENGTH(N'dbo.BanDangKy', N'DanhSachThu') < 400
@@ -1433,7 +1435,7 @@ async function createSqlServerStore() {
       await pool.request()
         .input('ma', sql.NVarChar(15), id)
         .input('fl', sql.NVarChar(200), fields || 'ngay_bat_dau,ngay_ket_thuc')
-        .input('nd', sql.NVarChar(500), note)
+        .input('nd', sql.NVarChar(1500), note)
         .query(`
           UPDATE dbo.BanDangKy
           SET TrangThaiXuLy = N'CHO_GV_SUA', TruongLoi = @fl, NoiDungYeuCauSua = @nd
@@ -1460,7 +1462,7 @@ async function createSqlServerStore() {
         || 'Giáo viên chưa điều chỉnh lại lịch phù hợp, đề nghị Trưởng trung tâm từ chối đơn.';
       await pool.request()
         .input('ma', sql.NVarChar(15), id)
-        .input('nd', sql.NVarChar(500), note)
+        .input('nd', sql.NVarChar(1500), note)
         .query(`
           UPDATE dbo.BanDangKy
           SET TrangThaiXuLy = N'CHO_ADMIN_TU_CHOI', NoiDungYeuCauSua = @nd

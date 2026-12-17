@@ -490,9 +490,9 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 9px 12px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding: 8px 10px;
   border-radius: 10px;
   border: 1.5px solid var(--slate-200, #e2e8f0);
   background: var(--slate-50, #f8fafc);
@@ -506,8 +506,9 @@ button, input, select, textarea {
 .xep-slot-check {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: 7px;
+  font-size: 12.5px;
+  white-space: nowrap;
   cursor: pointer;
   user-select: none;
 }
@@ -517,19 +518,21 @@ button, input, select, textarea {
   width: 16px;
   height: 16px;
   margin: 0;
+  flex-shrink: 0;
 }
 
 .xep-slot-periods {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .xep-slot-periods .select {
   width: auto;
-  min-width: 92px;
-  padding: 5px 8px;
-  font-size: 12.5px;
+  min-width: 78px;
+  padding: 5px 6px;
+  font-size: 12px;
 }
 
 .xep-slot-sep {

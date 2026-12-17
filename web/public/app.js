@@ -478,8 +478,7 @@
         { id: 'ho-so', label: 'DashBoard', title: session.hoTen, icon: 'dashboard' },
         { id: 'dat-lich', label: 'Đặt Lịch', title: 'Đăng Ký Sử Dụng Phòng Thực Hành', icon: 'calendar' },
         { id: 'ban-dang-ky', label: 'Xem Bản Đăng Ký', title: 'Danh Sách Bản Đăng Ký Của Giáo Viên', icon: 'catalog' },
-        { id: 'xem-lich', label: 'Xem Lịch', title: 'Tra Cứu Lịch Thực Hành Chi Tiết', icon: 'schedule' },
-        { id: 'phong-thuc-hanh', label: 'Xem Phòng', title: 'Danh Sách Phòng Thực Hành & Phòng Trống', icon: 'room' }
+        { id: 'xem-lich', label: 'Xem Lịch', title: 'Tra Cứu Lịch Thực Hành Chi Tiết', icon: 'schedule' }
       ];
     }
     if (session.vaiTro === 'NhanVien') {
@@ -1558,13 +1557,21 @@
             ${selected ? `<button type="button" class="btn btn-sm btn-ghost" id="bdk-clear-btn">Làm trống</button>` : ''}
           </div>
           <div class="card-body">
-            ${needsRevision ? `
-              <div class="alert-box invalid" style="margin-bottom: 12px;">
-                <strong>⚠ Yêu cầu sửa đổi từ Nhân viên phòng máy:</strong>
-                ${esc(selected.noi_dung_yeu_cau_sua || 'Thông tin đơn đăng ký bị xung đột/vi phạm.')}
-                <br/><small>Vui lòng điều chỉnh các ô viền đỏ có dấu <strong>!</strong> bên dưới rồi bấm <strong>Lưu sửa đổi &amp; Gửi lại đơn</strong>.</small>
-              </div>
-            ` : (isPendingSelected && hasScheduledSessions ? `
+            ${needsRevision ? (() => {
+              const rawNote = String(selected.noi_dung_yeu_cau_sua || 'Thông tin đơn đăng ký bị xung đột/vi phạm.');
+              const marker = '\n[Đề xuất từ nhân viên]: ';
+              const splitIdx = rawNote.indexOf(marker);
+              const alertPart = splitIdx >= 0 ? rawNote.slice(0, splitIdx) : rawNote;
+              const suggestPart = splitIdx >= 0 ? rawNote.slice(splitIdx + marker.length) : '';
+              return `
+                <div class="alert-box invalid" style="margin-bottom: 12px;">
+                  <strong>⚠ Yêu cầu sửa đổi từ Nhân viên phòng máy:</strong>
+                  ${esc(alertPart)}
+                  ${suggestPart ? `<div style="margin-top:8px; padding:8px 10px; border-radius:8px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e;"><strong>💡 Đề xuất từ nhân viên:</strong> ${esc(suggestPart)}</div>` : ''}
+                  <br/><small>Vui lòng điều chỉnh các ô viền đỏ có dấu <strong>!</strong> bên dưới rồi bấm <strong>Lưu sửa đổi &amp; Gửi lại đơn</strong>.</small>
+                </div>
+              `;
+            })() : (isPendingSelected && hasScheduledSessions ? `
               <div class="alert-box" style="margin-bottom: 12px; background:#eff6ff; border-color:#93c5fd; color:#1e40af;">
                 <strong>🔒 Đơn đã được nhân viên xếp ${selected.so_buoi_da_xep} / ${selected.tong_so_buoi} buổi chi tiết.</strong>
                 <br/><small>Không thể tự sửa thông tin để tránh lệch lịch phòng đã xếp. Bạn vẫn có thể xem lịch hoặc bấm <strong>Hủy bản đăng ký</strong> (hệ thống tự giải phóng lịch phòng) nếu muốn đặt lại.</small>
@@ -2040,10 +2047,12 @@
     const fCaChieu = Boolean(state.selectedIds.ph_caChieu);
     const slotResult = state.selectedIds.ph_slotResult || null;
 
-    let rooms = state.snapshot.phongThucHanh.filter(r =>
-      Number(r.suc_chua) >= fSC && (!fTT || r.trang_thai === fTT)
-    );
-    if (Array.isArray(state.viewFilters.availableRoomIds)) {
+    let rooms = isEmployee
+      ? [...state.snapshot.phongThucHanh]
+      : state.snapshot.phongThucHanh.filter(r =>
+          Number(r.suc_chua) >= fSC && (!fTT || r.trang_thai === fTT)
+        );
+    if (!isEmployee && Array.isArray(state.viewFilters.availableRoomIds)) {
       rooms = rooms.filter(r => state.viewFilters.availableRoomIds.includes(r.ma_phong));
     }
 
@@ -2064,20 +2073,6 @@
             <div class="filter-grid" style="margin-bottom: 14px;">
               <div class="field sm"><label>Ngày bắt đầu</label>${datePickerField({ id: 'ph-f-tu', value: fTu })}</div>
               <div class="field sm"><label>Ngày kết thúc</label>${datePickerField({ id: 'ph-f-den', value: fDen })}</div>
-              <div class="field sm">
-                <label>Sức chứa ≥</label>
-                <select class="select" id="ph-f-sc">
-                  ${[0, 20, 25, 35, 40, 45, 48].map(n => `<option value="${n}" ${fSC === n ? 'selected' : ''}>${n === 0 ? 'Tất cả' : `${n} máy`}</option>`).join('')}
-                </select>
-              </div>
-              <div class="field sm">
-                <label>Trạng thái</label>
-                <select class="select" id="ph-f-tt">
-                  <option value="">Tất cả</option>
-                  <option value="Sẵn sàng (1)" ${fTT === 'Sẵn sàng (1)' ? 'selected' : ''}>Sẵn sàng (1)</option>
-                  <option value="Bảo trì (0)" ${fTT === 'Bảo trì (0)' ? 'selected' : ''}>Bảo trì (0)</option>
-                </select>
-              </div>
             </div>
 
             <div class="nv-slot-finder">
@@ -2265,10 +2260,12 @@
 
     const tuEl = container.querySelector('#ph-f-tu');
     const denEl = container.querySelector('#ph-f-den');
+    const scEl = container.querySelector('#ph-f-sc');
+    const ttEl = container.querySelector('#ph-f-tt');
     if (tuEl) tuEl.onchange = (e) => { state.selectedIds.ph_tuNgay = e.target.value; renderPagePreserveFocus(); };
     if (denEl) denEl.onchange = (e) => { state.selectedIds.ph_denNgay = e.target.value; renderPagePreserveFocus(); };
-    container.querySelector('#ph-f-sc').onchange = (e) => { state.selectedIds.ph_sucChua = e.target.value; state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
-    container.querySelector('#ph-f-tt').onchange = (e) => { state.selectedIds.ph_tt = e.target.value; state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
+    if (scEl) scEl.onchange = (e) => { state.selectedIds.ph_sucChua = e.target.value; state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
+    if (ttEl) ttEl.onchange = (e) => { state.selectedIds.ph_tt = e.target.value; state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
 
     const clr = container.querySelector('#ph-clear-btn');
     if (clr) clr.onclick = () => { state.selectedIds.phong = null; renderPagePreserveFocus(); };
@@ -2300,8 +2297,8 @@
             denNgay,
             thu: pickedThu.join(','),
             ca: cas.join(','),
-            sucChua: String(fSC || 0),
-            trangThai: fTT || ''
+            sucChua: '0',
+            trangThai: ''
           });
           const res = await api(`/api/phong-trong/slots?${q.toString()}`);
           state.selectedIds.ph_slotResult = res;
@@ -2756,20 +2753,69 @@
       };
       const reqReviseBtn = container.querySelector('#xep-req-revise-btn');
       if (reqReviseBtn) {
-        reqReviseBtn.onclick = async () => {
-          try {
-            const res = await api(`/api/ban-dang-ky/${encodeURIComponent(selectedReg.ma_dang_ky)}/request-revision`, {
-              method: 'POST',
-              body: JSON.stringify({
-                truong_loi: checkResult?.conflictFields || [],
-                noi_dung_yeu_cau_sua: checkResult?.message || '',
-                nguoi_thuc_hien: state.session.tenDangNhap
-              })
-            });
-            state.snapshot = res.data;
-            toast(`Đã gửi yêu cầu sửa đổi đơn ${selectedReg.ma_dang_ky} tới giáo viên ${selectedReg.giao_vien}.`, 'success');
-            renderPagePreserveFocus();
-          } catch (err) { toast(err.message, 'error'); }
+        reqReviseBtn.onclick = () => {
+          const baseMsg = String(checkResult?.message || '').trim() || 'Đơn đăng ký có thông tin vi phạm/xung đột, vui lòng sửa lại.';
+          const readyOtherRooms = (state.snapshot.phongThucHanh || [])
+            .filter(p => p.trang_thai.startsWith('Sẵn sàng') && p.ma_phong !== targetOrderRoom)
+            .sort((a, b) => Number(b.suc_chua >= selectedReg.quan_so) - Number(a.suc_chua >= selectedReg.quan_so) || a.ma_phong.localeCompare(b.ma_phong));
+
+          openModal(`Gửi Yêu Cầu Sửa Đổi — ${selectedReg.ma_dang_ky}`, `
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="alert-box invalid" style="margin:0;">
+                <strong>⚠ Cảnh báo xung đột hệ thống (luôn được giữ nguyên):</strong><br/>
+                <span>${esc(baseMsg)}</span>
+              </div>
+              <div class="field">
+                <label>Đề xuất phòng thay thế (tùy chọn — giúp giáo viên biết phòng còn trống)</label>
+                <select class="select" id="rev-suggest-room">
+                  <option value="">-- Không chọn phòng đề xuất --</option>
+                  ${readyOtherRooms.map(p => {
+                    const fitLabel = p.suc_chua >= selectedReg.quan_so ? 'đủ sức chứa' : `nhỏ hơn lớp ${selectedReg.quan_so} SV`;
+                    const optText = `${p.ma_phong} - ${p.ten_phong} (${p.suc_chua} máy)`;
+                    return `<option value="${esc(optText)}">${esc(optText)} — ${fitLabel}</option>`;
+                  }).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label>Ghi chú / Đề xuất phương án từ nhân viên (tùy chọn)</label>
+                <textarea class="textarea" id="rev-staff-note" rows="3" placeholder="Ví dụ: Phòng ${esc(targetOrderRoom)} đã kín lịch Thứ 2 (21/12–31/12). Đề xuất thầy/cô đổi sang PH06 - Phòng Lab AI (trống Ca Sáng/Chiều) hoặc chuyển sang Thứ 3... (Để trống nếu chỉ muốn gửi cảnh báo ở trên)"></textarea>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-orange" id="rev-confirm-send">Gửi yêu cầu sửa đổi</button>
+                <button type="button" class="btn btn-ghost" id="rev-cancel-send">Đóng</button>
+              </div>
+            </div>
+          `);
+
+          const cancelBtn = document.getElementById('rev-cancel-send');
+          if (cancelBtn) cancelBtn.onclick = closeModal;
+          const sendBtn = document.getElementById('rev-confirm-send');
+          if (sendBtn) {
+            sendBtn.onclick = async () => {
+              const suggestRoom = (document.getElementById('rev-suggest-room')?.value || '').trim();
+              const staffNote = (document.getElementById('rev-staff-note')?.value || '').trim();
+              const extraParts = [];
+              if (suggestRoom) extraParts.push(`Đề xuất chuyển sang ${suggestRoom}`);
+              if (staffNote) extraParts.push(staffNote);
+              const finalMessage = extraParts.length > 0
+                ? `${baseMsg}\n[Đề xuất từ nhân viên]: ${extraParts.join(' — ')}`
+                : baseMsg;
+              try {
+                const res = await api(`/api/ban-dang-ky/${encodeURIComponent(selectedReg.ma_dang_ky)}/request-revision`, {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    truong_loi: checkResult?.conflictFields || [],
+                    noi_dung_yeu_cau_sua: finalMessage,
+                    nguoi_thuc_hien: state.session.tenDangNhap
+                  })
+                });
+                closeModal();
+                state.snapshot = res.data;
+                toast(`Đã gửi yêu cầu sửa đổi đơn ${selectedReg.ma_dang_ky} tới giáo viên ${selectedReg.giao_vien}.`, 'success');
+                renderPagePreserveFocus();
+              } catch (err) { toast(err.message, 'error'); }
+            };
+          }
         };
       }
       const reqRejectBtn = container.querySelector('#xep-req-reject-btn');
