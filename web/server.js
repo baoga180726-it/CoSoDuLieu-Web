@@ -146,12 +146,27 @@ async function handleApi(req, res, pathname, searchParams) {
     if (pathname === '/api/phong-trong' && method === 'GET') {
       const rooms = await store.getAvailableRooms({
         ngay: searchParams.get('ngay') || '',
+        tuNgay: searchParams.get('tuNgay') || '',
+        denNgay: searchParams.get('denNgay') || '',
+        thu: searchParams.get('thu') || '',
         tietBD: Number(searchParams.get('tietBD') || 1),
         tietKT: Number(searchParams.get('tietKT') || 12),
         sucChua: Number(searchParams.get('sucChua') || 0),
         trangThai: searchParams.get('trangThai') || ''
       });
       return sendJson(res, 200, { ok: true, rooms });
+    }
+    if (pathname === '/api/phong-trong/slots' && method === 'GET') {
+      const result = await store.getRoomPeriodAvailability({
+        tuNgay: searchParams.get('tuNgay') || '',
+        denNgay: searchParams.get('denNgay') || '',
+        thu: searchParams.get('thu') || '',
+        ca: searchParams.get('ca') || 'SANG',
+        sucChua: Number(searchParams.get('sucChua') || 0),
+        trangThai: searchParams.get('trangThai') || '',
+        maPhong: searchParams.get('maPhong') || ''
+      });
+      return sendJson(res, 200, { ok: true, ...result });
     }
 
     if (pathname === '/api/phong-thuc-hanh' && method === 'POST') {

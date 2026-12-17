@@ -105,29 +105,351 @@
     return `${thu}, ${todayVN(now)} • ${hh}:${mi}:${ss}`;
   }
 
-  function getStaffForSubject(tenMonHoc, maMonHoc = '') {
+  function getStaffForRoom(maPhong = '') {
     const list = state.snapshot?.nhanVien || [];
-    const found = list.find(nv =>
-      (maMonHoc && nv.ma_mon_hoc_phu_trach === maMonHoc) ||
-      (tenMonHoc && nv.ten_mon_hoc_phu_trach === tenMonHoc)
-    );
+    const found = list.find(nv => maPhong && nv.ma_phong_phu_trach === maPhong);
     if (found) return `${found.ma_nhan_vien} - ${found.ho_ten}`;
-    return list[0] ? `${list[0].ma_nhan_vien} - ${list[0].ho_ten}` : 'Chưa phân công';
+    return 'Chưa phân công';
   }
 
-  function getCurrentEmployeeSubject() {
+  function getCurrentEmployeeRoom() {
     if (!state.session || state.session.vaiTro !== 'NhanVien') return null;
     const me = (state.snapshot?.nhanVien || []).find(nv => nv.ma_nhan_vien === state.session.maHoSo);
     return {
-      ma: me?.ma_mon_hoc_phu_trach || state.session.profile?.ma_mon_hoc_phu_trach || '',
-      ten: me?.ten_mon_hoc_phu_trach || state.session.profile?.ten_mon_hoc_phu_trach || ''
+      ma: me?.ma_phong_phu_trach || state.session.profile?.ma_phong_phu_trach || '',
+      ten: me?.ten_phong_phu_trach || state.session.profile?.ten_phong_phu_trach || ''
     };
   }
 
-  function canEmployeeActOnSubject(tenMonHoc) {
+  function canEmployeeActOnRoom(maPhong) {
     if (!state.session || state.session.vaiTro !== 'NhanVien') return true;
-    const sub = getCurrentEmployeeSubject();
-    return Boolean(sub && sub.ten && sub.ten === tenMonHoc);
+    const room = getCurrentEmployeeRoom();
+    return Boolean(room && room.ma && room.ma === maPhong);
+  }
+
+  function roomOptionLabel(p) {
+    const staff = getStaffForRoom(p.ma_phong);
+    return `${p.ma_phong} - ${p.ten_phong} (${p.suc_chua} máy • ${p.trang_thai} • NV: ${staff})`;
+  }
+
+  function roomOptionLabelForTeacher(p) {
+    const staff = getStaffForRoom(p.ma_phong);
+    return `${p.ma_phong} - ${p.ten_phong} (${p.suc_chua} máy • NV: ${staff})`;
+  }
+
+  function parseWeekdayShiftSlots(input, fallbackShift = 'SANG') {
+    const slots = [];
+    const seen = new Set();
+    const normCa = (v) => {
+      const s = String(v || '').toLowerCase();
+      if (s.includes('chiều') || s.includes('chieu')) return 'CHIEU';
+      if (s.includes('sáng') || s.includes('sang')) return 'SANG';
+      return String(fallbackShift || 'SANG').toUpperCase() === 'CHIEU' ? 'CHIEU' : 'SANG';
+    };
+    const parts = Array.isArray(input) ? input : String(input || '').split(/[,;|]+/);
+    for (const raw of parts) {
+      if (raw && typeof raw === 'object') {
+        const thu = String(raw.thu || '').trim();
+        if (WEEKDAY_CHOICES.includes(thu)) {
+          const ca = normCa(raw.ca);
+          const key = `${thu}|${ca}`;
+          if (!seen.has(key)) { seen.add(key); slots.push({ thu, ca }); }
+        }
+        continue;
+      }
+      const str = String(raw || '').trim();
+      const m = /^(Thứ\s*[2-7]|Chủ nhật)\s*(?:\(([^)]+)\))?$/i.exec(str);
+      if (m) {
+        const thu = m[1].replace(/\s+/g, ' ');
+        if (WEEKDAY_CHOICES.includes(thu)) {
+          const ca = normCa(m[2]);
+          const key = `${thu}|${ca}`;
+          if (!seen.has(key)) { seen.add(key); slots.push({ thu, ca }); }
+        }
+      }
+    }
+    return slots.sort((a, b) => {
+      const d = WEEKDAY_CHOICES.indexOf(a.thu) - WEEKDAY_CHOICES.indexOf(b.thu);
+      if (d !== 0) return d;
+      return (a.ca === 'SANG' ? 0 : 1) - (b.ca === 'SANG' ? 0 : 1);
+    });
+  }
+
+  function formatWeekdayShiftSlots(slots) {
+    return slots.map(s => `${s.thu} (${s.ca === 'CHIEU' ? 'Chiều' : 'Sáng'})`).join(', ');
+  }
+
+  function countSessionsForShiftSlots(tuStr, denStr, slots) {
+    const d1 = parseVNDate(tuStr);
+    const d2 = parseVNDate(denStr);
+    if (!d1 || !d2 || d1 > d2 || !Array.isArray(slots) || slots.length === 0) return 0;
+    const dowMap = { 'Chủ nhật': 0, 'Thứ 2': 1, 'Thứ 3': 2, 'Thứ 4': 3, 'Thứ 5': 4, 'Thứ 6': 5, 'Thứ 7': 6 };
+    const cursor = new Date(d1.getTime());
+    let count = 0;
+    while (cursor <= d2 && count < 120) {
+      const dow = cursor.getDay();
+      for (const sl of slots) {
+        if (dowMap[sl.thu] === dow) count++;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    return count;
+  }
+
+  function weekdayShiftMatrixField({ idPrefix, name = 'thu_trong_tuan', selectedValue = '', fallbackShift = 'SANG', disabled = false }) {
+    const parsed = parseWeekdayShiftSlots(selectedValue, fallbackShift);
+    const activeSet = new Set(parsed.map(s => `${s.thu}|${s.ca}`));
+    const initVal = formatWeekdayShiftSlots(parsed);
+    return `
+      <input type="hidden" id="${esc(idPrefix)}" name="${esc(name)}" value="${esc(initVal)}" />
+      <div class="wsm-table" id="${esc(idPrefix)}-group">
+        <div class="wsm-head">
+          <span>Thứ</span>
+          <span>☀️ Ca Sáng (Tiết 1–6)</span>
+          <span>🌤 Ca Chiều (Tiết 7–12)</span>
+        </div>
+        ${WEEKDAY_CHOICES.map(d => {
+          const shortD = d.replace('Thứ ', 'T');
+          const cSang = activeSet.has(`${d}|SANG`);
+          const cChieu = activeSet.has(`${d}|CHIEU`);
+          return `
+            <div class="wsm-row" data-thu="${esc(d)}">
+              <div class="wsm-day"><strong>${esc(shortD)}</strong> <span>(${esc(d)})</span></div>
+              <label class="wsm-cell${cSang ? ' checked' : ''}${disabled ? ' disabled' : ''}">
+                <input type="checkbox" data-thu="${esc(d)}" data-ca="SANG" ${cSang ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+                <span>Ca Sáng</span>
+              </label>
+              <label class="wsm-cell${cChieu ? ' checked' : ''}${disabled ? ' disabled' : ''}">
+                <input type="checkbox" data-thu="${esc(d)}" data-ca="CHIEU" ${cChieu ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+                <span>Ca Chiều</span>
+              </label>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  function syncWeekdayShiftMatrix({
+    tuEl, denEl, matrixEl, hiddenEl, buoiEl, hintEl,
+    fromStart = false, fromCheckbox = false, notifyInvalidRange = true
+  }) {
+    if (!tuEl || !denEl || !matrixEl || !hiddenEl || !buoiEl) return;
+    const d1 = parseVNDate(tuEl.value);
+    const d2 = parseVNDate(denEl.value);
+    const setHint = (text, isError = false) => {
+      if (!hintEl) return;
+      hintEl.textContent = text || '';
+      hintEl.style.color = isError ? 'var(--rose-600)' : 'var(--slate-500)';
+    };
+
+    const rows = Array.from(matrixEl.querySelectorAll('.wsm-row'));
+    const collectSlots = () => {
+      const slots = [];
+      rows.forEach(row => {
+        const cbs = row.querySelectorAll('input[type="checkbox"]');
+        let rowDis = true;
+        cbs.forEach(cb => {
+          const cell = cb.closest('.wsm-cell');
+          if (!cb.disabled) rowDis = false;
+          if (cell) {
+            cell.classList.toggle('disabled', cb.disabled);
+            cell.classList.toggle('checked', !cb.disabled && cb.checked);
+          }
+          if (!cb.disabled && cb.checked) {
+            slots.push({ thu: cb.dataset.thu, ca: cb.dataset.ca });
+          }
+        });
+        row.classList.toggle('row-disabled', rowDis);
+      });
+      const ordered = parseWeekdayShiftSlots(slots);
+      hiddenEl.value = formatWeekdayShiftSlots(ordered);
+      return ordered;
+    };
+
+    if (d1 && d2 && d1 > d2) {
+      rows.forEach(row => row.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.disabled = false; }));
+      collectSlots();
+      buoiEl.value = '';
+      setHint('Từ ngày không được lớn hơn Đến ngày!', true);
+      if (notifyInvalidRange) toast('Lưu ý: Từ ngày không được lớn hơn Đến ngày!', 'error');
+      return;
+    }
+
+    if (d1 && d2) {
+      const validList = getValidWeekdaysBetween(tuEl.value, denEl.value) || [];
+      const validSet = new Set(validList);
+      rows.forEach(row => {
+        const ok = validSet.has(row.dataset.thu);
+        row.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+          cb.disabled = !ok;
+          if (!ok) cb.checked = false;
+        });
+      });
+
+      if (validList.length === 0) {
+        collectSlots();
+        buoiEl.value = '';
+        setHint('Khoảng ngày đã chọn chỉ rơi vào Chủ nhật (không có Thứ 2 – Thứ 7).', true);
+        return;
+      }
+
+      if (!fromCheckbox) {
+        const cur = collectSlots();
+        if (cur.length === 0) {
+          const autoThu = weekdayLabelFromDate(tuEl.value);
+          const pick = validSet.has(autoThu) ? autoThu : validList[0];
+          const cb = matrixEl.querySelector(`input[data-thu="${pick}"][data-ca="SANG"]`);
+          if (cb && !cb.disabled) cb.checked = true;
+        }
+      }
+
+      const selectedSlots = collectSlots();
+      if (selectedSlots.length === 0) {
+        buoiEl.value = '';
+        setHint('Vui lòng tick chọn ít nhất 1 ô Ca Sáng hoặc Ca Chiều (các thứ không có trong khoảng ngày đã bị khóa).', true);
+        return;
+      }
+      const total = countSessionsForShiftSlots(tuEl.value, denEl.value, selectedSlots);
+      if (total > 0) {
+        buoiEl.value = String(total);
+        setHint(`Hệ thống tự tính: ${total} buổi (${formatWeekdayShiftSlots(selectedSlots)}) trong khoảng ${tuEl.value} – ${denEl.value}.`);
+      } else {
+        buoiEl.value = '';
+        setHint('Không có buổi nào phù hợp trong khoảng ngày đã chọn.', true);
+      }
+      return;
+    }
+
+    rows.forEach(row => row.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.disabled = false; }));
+    if (fromStart && d1 && !fromCheckbox) {
+      const cur = collectSlots();
+      if (cur.length === 0) {
+        const autoThu = weekdayLabelFromDate(tuEl.value);
+        if (autoThu && autoThu !== 'Chủ nhật') {
+          const cb = matrixEl.querySelector(`input[data-thu="${autoThu}"][data-ca="SANG"]`);
+          if (cb) cb.checked = true;
+        }
+      }
+    }
+    collectSlots();
+    buoiEl.value = '';
+    setHint('Chọn Từ ngày, Đến ngày và tick Ca Sáng / Ca Chiều theo từng thứ để hệ thống tự tính số buổi.');
+  }
+
+  function classCheckboxesField({ idPrefix, name = 'danh_sach_lop', selectedList = [], disabled = false }) {
+    const selSet = new Set(Array.isArray(selectedList) ? selectedList : String(selectedList || '').split(/[,+;|]+/).map(s => s.trim()).filter(Boolean));
+    const classes = state.snapshot?.lopHoc || [];
+    const selectedClasses = classes.filter(l => selSet.has(l.ten_lop));
+    const totalSV = selectedClasses.reduce((acc, l) => acc + Number(l.quan_so || 0), 0);
+    const valStr = selectedClasses.map(l => l.ten_lop).join(' + ');
+    return `
+      <div class="weekday-check-group class-chip-group" id="${esc(idPrefix)}-group">
+        ${classes.map(l => {
+          const checked = selSet.has(l.ten_lop);
+          const lockMax = !checked && selSet.size >= 2;
+          const isDis = disabled || lockMax;
+          return `
+            <label class="weekday-chip${checked ? ' checked' : ''}${isDis ? ' disabled' : ''}">
+              <input type="checkbox" value="${esc(l.ten_lop)}" data-quanso="${Number(l.quan_so || 0)}" ${checked ? 'checked' : ''} ${isDis ? 'disabled' : ''} />
+              <span>${esc(l.ten_lop)} <em>(${l.quan_so} SV)</em></span>
+            </label>
+          `;
+        }).join('')}
+      </div>
+      <input type="hidden" id="${esc(idPrefix)}" name="${esc(name)}" value="${esc(valStr)}" />
+      <small id="${esc(idPrefix)}-summary" class="class-summary-hint">
+        ${selectedClasses.length > 0
+          ? `Đã chọn: <strong>${esc(valStr)}</strong> — Tổng quân số: <strong>${totalSV} SV</strong> (tối đa 2 lớp ghép)`
+          : 'Tick chọn 1 lớp hoặc ghép tối đa 2 lớp (hệ thống tự cộng tổng quân số).'}
+      </small>
+    `;
+  }
+
+  function wireClassCheckboxes(container, idPrefix) {
+    const group = container.querySelector(`#${idPrefix}-group`);
+    const hidden = container.querySelector(`#${idPrefix}`);
+    const summary = container.querySelector(`#${idPrefix}-summary`);
+    if (!group || !hidden) return;
+    const sync = () => {
+      const cbs = [...group.querySelectorAll('input[type="checkbox"]')];
+      const checked = cbs.filter(cb => cb.checked);
+      if (checked.length > 2) {
+        checked.slice(2).forEach(cb => { cb.checked = false; });
+      }
+      const active = cbs.filter(cb => cb.checked);
+      const reachedMax = active.length >= 2;
+      cbs.forEach(cb => {
+        const chip = cb.closest('.weekday-chip');
+        if (!cb.checked) cb.disabled = reachedMax;
+        if (chip) {
+          chip.classList.toggle('checked', cb.checked);
+          chip.classList.toggle('disabled', cb.disabled);
+        }
+      });
+      const names = active.map(cb => cb.value);
+      const totalSV = active.reduce((acc, cb) => acc + Number(cb.dataset.quanso || 0), 0);
+      hidden.value = names.join(' + ');
+      if (summary) {
+        summary.innerHTML = names.length > 0
+          ? `Đã chọn: <strong>${esc(names.join(' + '))}</strong> — Tổng quân số: <strong>${totalSV} SV</strong>${reachedMax ? ' (đã đủ tối đa 2 lớp)' : ' (có thể chọn thêm 1 lớp ghép)'}`
+          : 'Tick chọn 1 lớp hoặc ghép tối đa 2 lớp (hệ thống tự cộng tổng quân số).';
+      }
+    };
+    group.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+      cb.onchange = sync;
+    });
+    sync();
+  }
+
+  function shiftSelectorField({ idPrefix, name = 'ca_hoc', shift = 'SANG', disabled = false }) {
+    const isSang = String(shift || 'SANG').toUpperCase() !== 'CHIEU';
+    return `
+      <div class="shift-radio-group" id="${esc(idPrefix)}-shift">
+        <label class="shift-chip${isSang ? ' active' : ''}${disabled ? ' disabled' : ''}">
+          <input type="radio" name="${esc(name)}" value="SANG" ${isSang ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+          <span>☀️ Ca sáng (Tiết 1 – 6)</span>
+        </label>
+        <label class="shift-chip${!isSang ? ' active' : ''}${disabled ? ' disabled' : ''}">
+          <input type="radio" name="${esc(name)}" value="CHIEU" ${!isSang ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+          <span>🌤 Ca chiều (Tiết 7 – 12)</span>
+        </label>
+      </div>
+    `;
+  }
+
+  function renderPeriodOptionsForShift(shift, selectedVal, placeholder) {
+    const start = String(shift || 'SANG').toUpperCase() === 'CHIEU' ? 7 : 1;
+    const end = start + 5;
+    let html = placeholder ? `<option value="">${esc(placeholder)}</option>` : '';
+    for (let n = start; n <= end; n++) {
+      html += `<option value="${n}" ${Number(selectedVal) === n ? 'selected' : ''}>Tiết ${n}</option>`;
+    }
+    return html;
+  }
+
+  function wireShiftPeriodControls(container, { idPrefix, bdEl, ktEl, defaultRange = true }) {
+    const wrap = container.querySelector(`#${idPrefix}-shift`);
+    if (!wrap || !bdEl || !ktEl) return;
+    const radios = [...wrap.querySelectorAll('input[type="radio"]')];
+    const applyShift = (shiftVal, keepIfValid = false) => {
+      const isChieu = String(shiftVal).toUpperCase() === 'CHIEU';
+      const minP = isChieu ? 7 : 1;
+      const maxP = isChieu ? 12 : 6;
+      wrap.querySelectorAll('.shift-chip').forEach(chip => {
+        const r = chip.querySelector('input[type="radio"]');
+        chip.classList.toggle('active', Boolean(r && r.checked));
+      });
+      const curBD = Number(bdEl.value);
+      const curKT = Number(ktEl.value);
+      const nextBD = keepIfValid && curBD >= minP && curBD <= maxP ? curBD : (defaultRange ? minP : '');
+      const nextKT = keepIfValid && curKT >= minP && curKT <= maxP ? curKT : (defaultRange ? minP + 2 : '');
+      bdEl.innerHTML = renderPeriodOptionsForShift(shiftVal, nextBD, '-- Chọn tiết BĐ --');
+      ktEl.innerHTML = renderPeriodOptionsForShift(shiftVal, nextKT, '-- Chọn tiết KT --');
+    };
+    radios.forEach(r => {
+      r.onchange = () => applyShift(r.value, false);
+    });
   }
 
   const ICONS = {
@@ -437,20 +759,36 @@
     setHint('Chọn Từ ngày, Đến ngày và tick chọn các Thứ để hệ thống tự tính số buổi.');
   }
 
-  function validateRegistrationSchedule({ ngay_bat_dau, ngay_ket_thuc, thu_trong_tuan, tong_so_buoi }) {
+  function validateRegistrationSchedule({ danh_sach_lop, ten_lop, ma_phong_mong_muon, ngay_bat_dau, ngay_ket_thuc, thu_trong_tuan, tong_so_buoi, ca_hoc, tiet_bat_dau, tiet_ket_thuc }) {
+    const clsRaw = danh_sach_lop !== undefined ? danh_sach_lop : ten_lop;
+    const clsList = Array.isArray(clsRaw) ? clsRaw : String(clsRaw || '').split(/[,+;|]+/).map(s => s.trim()).filter(Boolean);
+    if (clsList.length === 0) return 'Vui lòng tick chọn ít nhất 1 lớp học.';
+    if (clsList.length > 2) return 'Chỉ được phép chọn tối đa 2 lớp ghép trong 1 bản đăng ký.';
+    if (ma_phong_mong_muon !== undefined && !String(ma_phong_mong_muon || '').trim()) {
+      return 'Vui lòng chọn Phòng thực hành đăng ký.';
+    }
+    if (tiet_bat_dau !== undefined && tiet_bat_dau !== '' && tiet_ket_thuc !== undefined && tiet_ket_thuc !== '') {
+      const tbd = Number(tiet_bat_dau);
+      const tkt = Number(tiet_ket_thuc);
+      if (!tbd || !tkt || tkt < tbd) return 'Tiết kết thúc phải lớn hơn hoặc bằng Tiết bắt đầu.';
+      const ca = String(ca_hoc || '').toUpperCase();
+      if (ca === 'SANG' && (tbd < 1 || tkt > 6)) return 'Ca sáng chỉ được chọn trong khoảng Tiết 1 – Tiết 6.';
+      if (ca === 'CHIEU' && (tbd < 7 || tkt > 12)) return 'Ca chiều chỉ được chọn trong khoảng Tiết 7 – Tiết 12.';
+      if (tbd <= 6 && tkt >= 7) return 'Tiết bắt đầu và kết thúc phải nằm trong cùng 1 ca (Sáng: 1–6 hoặc Chiều: 7–12).';
+    }
     const d1 = parseVNDate(ngay_bat_dau);
     const d2 = parseVNDate(ngay_ket_thuc);
     if (!d1 || !d2) return 'Vui lòng nhập Từ ngày và Đến ngày hợp lệ (dd/mm/yyyy).';
     if (d1 > d2) return 'Vi phạm ràng buộc ngày: Từ ngày không được lớn hơn Đến ngày!';
-    const list = parseWeekdayList(thu_trong_tuan);
-    if (list.length === 0) return 'Vui lòng tick chọn ít nhất 1 Thứ trong tuần phù hợp với khoảng ngày.';
-    const maxBuoi = countSessionsBetween(ngay_bat_dau, ngay_ket_thuc, list);
+    const slots = parseWeekdayShiftSlots(thu_trong_tuan);
+    if (slots.length === 0) return 'Vui lòng tick chọn ít nhất 1 ô Thứ – Ca (Sáng hoặc Chiều) phù hợp với khoảng ngày.';
+    const maxBuoi = countSessionsForShiftSlots(ngay_bat_dau, ngay_ket_thuc, slots);
     if (!maxBuoi || maxBuoi <= 0) {
-      return `Trong khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} không có ngày nào thuộc (${list.join(', ')}). Vui lòng chọn lại Thứ hoặc khoảng ngày.`;
+      return `Trong khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} không có ngày nào thuộc (${formatWeekdayShiftSlots(slots)}). Vui lòng chọn lại Thứ/Ca hoặc khoảng ngày.`;
     }
     const buoi = Number(tong_so_buoi);
     if (!Number.isInteger(buoi) || buoi < 1 || buoi > maxBuoi) {
-      return `Khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} có đúng ${maxBuoi} buổi (${list.join(', ')}). Vui lòng kiểm tra lại Tổng số buổi.`;
+      return `Khoảng ${ngay_bat_dau} – ${ngay_ket_thuc} có đúng ${maxBuoi} buổi (${formatWeekdayShiftSlots(slots)}). Vui lòng kiểm tra lại Tổng số buổi.`;
     }
     return null;
   }
@@ -759,9 +1097,11 @@
     const sameMenu = lastRenderedMenu === currentMenu.id;
     const scrollSnap = captureScrollPositions(document.getElementById('page-content'));
 
+    const myEmpRoomForNotif = state.session.vaiTro === 'NhanVien' ? getCurrentEmployeeRoom() : null;
     const notifs = (state.snapshot.notifications || []).filter(n => {
       if (n.roles && !n.roles.includes(state.session.vaiTro)) return false;
       if (n.giaoVien && n.giaoVien !== state.session.hoTen) return false;
+      if (state.session.vaiTro === 'NhanVien' && n.maPhong && myEmpRoomForNotif?.ma && n.maPhong !== myEmpRoomForNotif.ma) return false;
       return true;
     });
     const initials = (state.session.hoTen || 'U').split(' ').slice(-1)[0].slice(0, 2).toUpperCase();
@@ -781,7 +1121,7 @@
             <div class="user-avatar">${esc(initials)}</div>
             <div class="user-meta">
               <div class="name">${esc(state.session.hoTen)}</div>
-              <div class="role">${esc(roleLabel(state.session.vaiTro))}${state.session.vaiTro === 'NhanVien' && getCurrentEmployeeSubject()?.ten ? ` • ${esc(getCurrentEmployeeSubject().ten)}` : ''}</div>
+              <div class="role">${esc(roleLabel(state.session.vaiTro))}${state.session.vaiTro === 'NhanVien' && getCurrentEmployeeRoom()?.ma ? ` • ${esc(getCurrentEmployeeRoom().ma)} (${esc(getCurrentEmployeeRoom().ten)})` : ''}</div>
             </div>
           </div>
           <nav class="sidebar-nav">
@@ -961,8 +1301,8 @@
                 </div>
               ` : `
                 <div class="field form-span-2">
-                  <label>Môn học phụ trách</label>
-                  <input class="input" value="${esc(p.ma_mon_hoc_phu_trach ? `${p.ma_mon_hoc_phu_trach} - ${p.ten_mon_hoc_phu_trach}` : 'Chưa phân công')}" readonly />
+                  <label>Phòng học phụ trách</label>
+                  <input class="input" value="${esc(p.ma_phong_phu_trach ? `${p.ma_phong_phu_trach} - ${p.ten_phong_phu_trach}` : (getCurrentEmployeeRoom()?.ma ? `${getCurrentEmployeeRoom().ma} - ${getCurrentEmployeeRoom().ten}` : 'Chưa phân công'))}" readonly />
                 </div>
               `}
             `}
@@ -1018,29 +1358,33 @@
           <form id="dl-form" class="form-grid-2">
             <div class="field">
               <label>Năm học</label>
-              <input class="input" name="nam_hoc" placeholder="vd: 2025-2026" required />
+              <input class="input" name="nam_hoc" value="2026-2027" placeholder="vd: 2026-2027" required />
             </div>
             <div class="field">
               <label>Học kỳ</label>
               <select class="select" name="hoc_ky" required>
                 <option value="">-- Chọn học kỳ --</option>
-                <option value="1">Học kỳ 1</option>
+                <option value="1" selected>Học kỳ 1</option>
                 <option value="2">Học kỳ 2</option>
                 <option value="3">Học kỳ Hè</option>
               </select>
             </div>
-            <div class="field">
-              <label>Lớp</label>
-              <select class="select" name="ten_lop" required>
-                <option value="">-- Chọn lớp --</option>
-                ${state.snapshot.lopHoc.map(l => `<option value="${esc(l.ten_lop)}">${esc(l.ten_lop)} (${l.quan_so} SV)</option>`).join('')}
-              </select>
+            <div class="field form-span-2">
+              <label>Lớp học (tick chọn 1 lớp hoặc ghép tối đa 2 lớp)</label>
+              ${classCheckboxesField({ idPrefix: 'dl-lop', name: 'danh_sach_lop' })}
             </div>
             <div class="field">
               <label>Môn học</label>
               <select class="select" name="ten_mon_hoc" required>
                 <option value="">-- Chọn môn học --</option>
                 ${state.snapshot.monHoc.map(m => `<option value="${esc(m.ten_mon_hoc)}">${esc(m.ten_mon_hoc)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Phòng thực hành đăng ký (gửi tới NV phụ trách phòng)</label>
+              <select class="select" name="ma_phong_mong_muon" required>
+                <option value="">-- Chọn phòng học --</option>
+                ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}">${esc(roomOptionLabelForTeacher(p))}</option>`).join('')}
               </select>
             </div>
             <div class="field">
@@ -1052,27 +1396,13 @@
               ${datePickerField({ id: 'dl-den-ngay', name: 'ngay_ket_thuc', required: true })}
             </div>
             <div class="field form-span-2">
-              <label>Thứ trong tuần (tick chọn 1 hoặc nhiều thứ)</label>
-              ${weekdayCheckboxesField({ idPrefix: 'dl-thu', name: 'thu_trong_tuan' })}
+              <label>Chọn Thứ &amp; Ca học (tick linh hoạt Ca Sáng / Ca Chiều cho từng thứ — nhân viên sẽ xếp tiết chi tiết)</label>
+              ${weekdayShiftMatrixField({ idPrefix: 'dl-thu', name: 'thu_trong_tuan' })}
             </div>
             <div class="field form-span-2">
               <label>Tổng số buổi (tự động tính)</label>
-              <input class="input" type="number" min="1" max="120" id="dl-so-buoi" name="tong_so_buoi" placeholder="Tự động tính theo ngày & các thứ đã chọn" readonly required />
-              <small id="dl-buoi-hint" style="font-size:11.5px; color:var(--slate-500);">Chọn Từ ngày, Đến ngày và tick chọn các Thứ để hệ thống tự tính số buổi.</small>
-            </div>
-            <div class="field">
-              <label>Tiết bắt đầu (1 - 12)</label>
-              <select class="select" name="tiet_bat_dau" required>
-                <option value="">-- Chọn tiết BĐ --</option>
-                ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}">Tiết ${n}</option>`).join('')}
-              </select>
-            </div>
-            <div class="field">
-              <label>Tiết kết thúc (1 - 12)</label>
-              <select class="select" name="tiet_ket_thuc" required>
-                <option value="">-- Chọn tiết KT --</option>
-                ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}">Tiết ${n}</option>`).join('')}
-              </select>
+              <input class="input" type="number" min="1" max="120" id="dl-so-buoi" name="tong_so_buoi" placeholder="Tự động tính theo ngày & các thứ/ca đã chọn" readonly required />
+              <small id="dl-buoi-hint" style="font-size:11.5px; color:var(--slate-500);">Chọn Từ ngày, Đến ngày và tick Ca Sáng / Ca Chiều theo từng thứ để hệ thống tự tính số buổi.</small>
             </div>
             <div class="btn-row form-span-2">
               <button type="submit" class="btn btn-cyan">Thêm mới (Gửi đơn)</button>
@@ -1087,16 +1417,18 @@
     const tuNgayEl = container.querySelector('#dl-tu-ngay');
     const denNgayEl = container.querySelector('#dl-den-ngay');
     const thuHiddenEl = container.querySelector('#dl-thu');
-    const thuGroupEl = container.querySelector('#dl-thu-group');
+    const thuMatrixEl = container.querySelector('#dl-thu-group');
     const soBuoiEl = container.querySelector('#dl-so-buoi');
     const hintEl = container.querySelector('#dl-buoi-hint');
 
+    wireClassCheckboxes(container, 'dl-lop');
+
     const syncScheduleCalc = ({ fromStart = false, fromCheckbox = false } = {}) => {
-      syncRegistrationDateControls({
+      syncWeekdayShiftMatrix({
         tuEl: tuNgayEl,
         denEl: denNgayEl,
-        thuGroupEl,
-        thuHiddenEl,
+        matrixEl: thuMatrixEl,
+        hiddenEl: thuHiddenEl,
         buoiEl: soBuoiEl,
         hintEl,
         fromStart,
@@ -1106,7 +1438,7 @@
 
     tuNgayEl.onchange = () => syncScheduleCalc({ fromStart: true });
     denNgayEl.onchange = () => syncScheduleCalc({ fromStart: false });
-    thuGroupEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+    thuMatrixEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
       cb.onchange = () => syncScheduleCalc({ fromCheckbox: true });
     });
 
@@ -1128,9 +1460,10 @@
       try {
         const res = await api('/api/ban-dang-ky', { method: 'POST', body: JSON.stringify(payload) });
         state.snapshot = res.data;
-        state.datLichMessage = `Đơn của bạn (${res.ma_dang_ky}) đã được gửi đi và đang được chờ duyệt.`;
+        const staffName = getStaffForRoom(payload.ma_phong_mong_muon);
+        state.datLichMessage = `Đơn ${res.ma_dang_ky} đã được gửi tới nhân viên phụ trách phòng ${payload.ma_phong_mong_muon} (${staffName}) để kiểm tra.`;
         form.reset();
-        toast('Đơn của bạn đã được gửi đi và đang được chờ duyệt.', 'success');
+        toast(state.datLichMessage, 'success');
         renderPagePreserveFocus();
       } catch (err) {
         toast(err.message, 'error');
@@ -1155,7 +1488,10 @@
       (!fTT || r.trang_thai === fTT)
     );
     const selected = filtered.find(r => r.ma_dang_ky === state.selectedIds.bdk) || null;
-    const canEditSelected = selected && selected.trang_thai.startsWith('Chờ duyệt');
+    const isPendingSelected = Boolean(selected && selected.trang_thai.startsWith('Chờ duyệt'));
+    const hasScheduledSessions = Boolean(selected && Number(selected.so_buoi_da_xep || 0) > 0);
+    const canEditSelected = isPendingSelected && !hasScheduledSessions;
+    const canCancelSelected = isPendingSelected;
     const canDeleteSelected = selected && (selected.trang_thai.startsWith('Đã hủy') || selected.trang_thai.startsWith('Từ chối'));
     const [tBD, tKT] = parseTietRange(selected?.tiet_mong_muon || '');
     const needsRevision = Boolean(
@@ -1206,7 +1542,7 @@
                       <td><strong>${esc(r.ma_dang_ky)}</strong></td>
                       <td>${esc(r.ten_lop)}</td>
                       <td>${esc(r.ten_mon_hoc)}</td>
-                      <td>${esc(r.thu_trong_tuan)} | ${esc(r.tiet_mong_muon)}<br/><small>${esc(r.ngay_bat_dau)} - ${esc(r.ngay_ket_thuc)}</small></td>
+                      <td>${esc(r.thu_trong_tuan.includes('(') ? r.thu_trong_tuan : `${r.thu_trong_tuan} (${r.ca_hoc === 'CHIEU' ? 'Chiều' : 'Sáng'})`)}<br/><small>${esc(r.ngay_bat_dau)} - ${esc(r.ngay_ket_thuc)}</small></td>
                       <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
                       <td>${statusBadge(r.trang_thai)}${workflowBadge(r) ? `<br/>${workflowBadge(r)}` : ''}</td>
                     </tr>
@@ -1228,7 +1564,12 @@
                 ${esc(selected.noi_dung_yeu_cau_sua || 'Thông tin đơn đăng ký bị xung đột/vi phạm.')}
                 <br/><small>Vui lòng điều chỉnh các ô viền đỏ có dấu <strong>!</strong> bên dưới rồi bấm <strong>Lưu sửa đổi &amp; Gửi lại đơn</strong>.</small>
               </div>
-            ` : ''}
+            ` : (isPendingSelected && hasScheduledSessions ? `
+              <div class="alert-box" style="margin-bottom: 12px; background:#eff6ff; border-color:#93c5fd; color:#1e40af;">
+                <strong>🔒 Đơn đã được nhân viên xếp ${selected.so_buoi_da_xep} / ${selected.tong_so_buoi} buổi chi tiết.</strong>
+                <br/><small>Không thể tự sửa thông tin để tránh lệch lịch phòng đã xếp. Bạn vẫn có thể xem lịch hoặc bấm <strong>Hủy bản đăng ký</strong> (hệ thống tự giải phóng lịch phòng) nếu muốn đặt lại.</small>
+              </div>
+            ` : '')}
             <form id="bdk-detail-form" class="form-grid-2">
               <div class="field"><label>Mã đăng ký</label><input class="input" value="${esc(selected?.ma_dang_ky || '')}" placeholder="Chọn 1 dòng bên trái..." readonly /></div>
               <div class="field"><label>Trạng thái</label><input class="input" value="${esc(selected?.trang_thai || '')}" readonly /></div>
@@ -1242,18 +1583,22 @@
                   <option value="3" ${String(selected?.hoc_ky || '') === '3' ? 'selected' : ''}>Học kỳ Hè</option>
                 </select>
               </div>
-              <div class="field${errCls('ten_lop')}">
-                <label>Lớp ${errMark('ten_lop')}</label>
-                <select class="select" name="ten_lop" ${!canEditSelected ? 'disabled' : ''}>
-                  <option value="">-- Chọn lớp --</option>
-                  ${state.snapshot.lopHoc.map(l => `<option value="${esc(l.ten_lop)}" ${selected?.ten_lop === l.ten_lop ? 'selected' : ''}>${esc(l.ten_lop)} (${l.quan_so} SV)</option>`).join('')}
-                </select>
+              <div class="field form-span-2${errCls('ten_lop')}">
+                <label>Lớp học (tick chọn 1 lớp hoặc ghép tối đa 2 lớp) ${errMark('ten_lop')}</label>
+                ${classCheckboxesField({ idPrefix: 'bdk-lop', name: 'danh_sach_lop', selectedList: selected?.danh_sach_lop || (selected?.ten_lop ? [selected.ten_lop] : []), disabled: !canEditSelected })}
               </div>
               <div class="field">
                 <label>Môn học</label>
                 <select class="select" name="ten_mon_hoc" ${!canEditSelected ? 'disabled' : ''}>
                   <option value="">-- Chọn môn học --</option>
                   ${state.snapshot.monHoc.map(m => `<option value="${esc(m.ten_mon_hoc)}" ${selected?.ten_mon_hoc === m.ten_mon_hoc ? 'selected' : ''}>${esc(m.ten_mon_hoc)}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field${errCls('ma_phong_mong_muon')}">
+                <label>Phòng thực hành đăng ký ${errMark('ma_phong_mong_muon')}</label>
+                <select class="select" name="ma_phong_mong_muon" ${!canEditSelected ? 'disabled' : ''}>
+                  <option value="">-- Chọn phòng học --</option>
+                  ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${selected?.ma_phong_mong_muon === p.ma_phong ? 'selected' : ''}>${esc(roomOptionLabelForTeacher(p))}</option>`).join('')}
                 </select>
               </div>
               <div class="field${errCls('ngay_bat_dau')}">
@@ -1265,27 +1610,13 @@
                 ${datePickerField({ id: 'bdk-den-ngay', name: 'ngay_ket_thuc', value: selected?.ngay_ket_thuc || '', disabled: !canEditSelected })}
               </div>
               <div class="field form-span-2${errCls('thu_trong_tuan')}">
-                <label>Thứ trong tuần (tick chọn 1 hoặc nhiều thứ) ${errMark('thu_trong_tuan')}</label>
-                ${weekdayCheckboxesField({ idPrefix: 'bdk-thu', name: 'thu_trong_tuan', selectedValue: selected?.thu_trong_tuan || '', disabled: !canEditSelected })}
+                <label>Chọn Thứ &amp; Ca học (tick Ca Sáng / Ca Chiều cho từng thứ) ${errMark('thu_trong_tuan')}</label>
+                ${weekdayShiftMatrixField({ idPrefix: 'bdk-thu', name: 'thu_trong_tuan', selectedValue: selected?.thu_trong_tuan || '', fallbackShift: (tBD >= 7 ? 'CHIEU' : 'SANG'), disabled: !canEditSelected })}
               </div>
               <div class="field form-span-2${errCls('tong_so_buoi')}">
                 <label>Tổng số buổi (tự động tính) ${errMark('tong_so_buoi')}</label>
                 <input class="input" type="number" min="1" max="120" id="bdk-so-buoi" name="tong_so_buoi" value="${esc(selected?.tong_so_buoi || '')}" readonly />
                 ${canEditSelected ? '<small id="bdk-buoi-hint" style="font-size:11.5px; color:var(--slate-500);"></small>' : ''}
-              </div>
-              <div class="field${errCls('tiet_bat_dau')}">
-                <label>Tiết bắt đầu ${errMark('tiet_bat_dau')}</label>
-                <select class="select" name="tiet_bat_dau" ${!canEditSelected ? 'disabled' : ''}>
-                  <option value="">-- Tiết BĐ --</option>
-                  ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${tBD === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
-                </select>
-              </div>
-              <div class="field${errCls('tiet_ket_thuc')}">
-                <label>Tiết kết thúc ${errMark('tiet_ket_thuc')}</label>
-                <select class="select" name="tiet_ket_thuc" ${!canEditSelected ? 'disabled' : ''}>
-                  <option value="">-- Tiết KT --</option>
-                  ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${tKT === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
-                </select>
               </div>
               <div class="field"><label>Ngày đăng ký</label><input class="input" value="${esc(selected?.ngay_dang_ky || '')}" readonly /></div>
               <div class="field"><label>Ngày duyệt</label><input class="input" value="${esc(selected?.ngay_duyet || '')}" readonly /></div>
@@ -1293,7 +1624,7 @@
               <div class="field form-span-2"><label>Lý do từ chối</label><textarea class="textarea" rows="2" readonly>${esc(selected?.ly_do_tu_choi || '')}</textarea></div>
               <div class="btn-row form-span-2">
                 <button type="button" class="btn btn-primary" id="bdk-edit-btn" ${!canEditSelected ? 'disabled' : ''}>${needsRevision ? 'Lưu sửa đổi & Gửi lại đơn' : 'Sửa đơn đang chọn'}</button>
-                <button type="button" class="btn btn-warning" id="bdk-cancel-btn" ${!canEditSelected ? 'disabled' : ''}>Hủy bản đăng ký</button>
+                <button type="button" class="btn btn-warning" id="bdk-cancel-btn" ${!canCancelSelected ? 'disabled' : ''}>Hủy bản đăng ký</button>
                 <button type="button" class="btn btn-danger" id="bdk-delete-btn" ${!canDeleteSelected ? 'disabled' : ''}>Xóa bản đăng ký</button>
                 <button type="button" class="btn btn-cyan" id="bdk-view-sched-btn" ${!selected ? 'disabled' : ''}>Xem lịch đã xếp</button>
               </div>
@@ -1314,18 +1645,19 @@
     if (clearBtn) clearBtn.onclick = () => { state.selectedIds.bdk = null; renderPagePreserveFocus(); };
 
     if (canEditSelected) {
+      wireClassCheckboxes(container, 'bdk-lop');
       const tuEl = container.querySelector('#bdk-tu-ngay');
       const denEl = container.querySelector('#bdk-den-ngay');
       const thuHiddenEl = container.querySelector('#bdk-thu');
-      const thuGroupEl = container.querySelector('#bdk-thu-group');
+      const thuMatrixEl = container.querySelector('#bdk-thu-group');
       const buoiEl = container.querySelector('#bdk-so-buoi');
       const hintEl = container.querySelector('#bdk-buoi-hint');
       const syncBdk = ({ fromStart = false, fromCheckbox = false, notifyInvalidRange = true } = {}) => {
-        syncRegistrationDateControls({
+        syncWeekdayShiftMatrix({
           tuEl,
           denEl,
-          thuGroupEl,
-          thuHiddenEl,
+          matrixEl: thuMatrixEl,
+          hiddenEl: thuHiddenEl,
           buoiEl,
           hintEl,
           fromStart,
@@ -1336,7 +1668,7 @@
       syncBdk({ fromStart: false, fromCheckbox: false, notifyInvalidRange: false });
       tuEl.onchange = () => syncBdk({ fromStart: true, notifyInvalidRange: true });
       denEl.onchange = () => syncBdk({ fromStart: false, notifyInvalidRange: true });
-      thuGroupEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+      thuMatrixEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
         cb.onchange = () => syncBdk({ fromCheckbox: true, notifyInvalidRange: true });
       });
     }
@@ -1401,7 +1733,9 @@
     const dtTu = parseVNDate(fTu);
     const dtDen = parseVNDate(fDen);
 
+    const myEmpRoom = isEmployee ? getCurrentEmployeeRoom() : null;
     const filtered = state.snapshot.lichPhong.filter(l => {
+      if (isEmployee && myEmpRoom?.ma && l.ma_phong !== myEmpRoom.ma) return false;
       if (fMaDK && l.ma_dang_ky !== fMaDK) return false;
       if (fText) {
         const q = fText.toLowerCase();
@@ -1440,8 +1774,7 @@
     const selectedOrder = orderList.find(r => r.ma_dang_ky === state.selectedIds.xemLichReg) || orderList[0] || null;
     const orderSessions = selectedOrder ? (sessionsByOrder.get(selectedOrder.ma_dang_ky) || []) : [];
     const selected = orderSessions.find(l => l.ma_lich_phong === state.selectedIds.xemLich) || null;
-    const myEmpSub = isEmployee ? getCurrentEmployeeSubject() : null;
-    const canEditSession = Boolean(isEmployee && selected && canEmployeeActOnSubject(selected.ten_mon_hoc));
+    const canEditSession = Boolean(isEmployee && selected && canEmployeeActOnRoom(selected.ma_phong));
 
     container.innerHTML = `
       <div class="card">
@@ -1491,13 +1824,14 @@
                 <tbody>
                   ${orderList.length === 0 ? '<tr><td colspan="6" class="empty-row">Không có đơn lịch thực hành phù hợp.</td></tr>' :
                     orderList.map(r => {
-                      const own = isEmployee && canEmployeeActOnSubject(r.ten_mon_hoc);
+                      const orderFirstRoom = (sessionsByOrder.get(r.ma_dang_ky) || [])[0]?.ma_phong || r.ma_phong_mong_muon || '';
+                      const own = isEmployee && canEmployeeActOnRoom(orderFirstRoom);
                       return `
                       <tr data-xl-reg-id="${esc(r.ma_dang_ky)}" class="${selectedOrder?.ma_dang_ky === r.ma_dang_ky ? 'selected' : ''}">
                         <td><strong>${esc(r.ma_dang_ky)}</strong></td>
                         <td>${esc(r.giao_vien)}</td>
                         <td>${esc(r.ten_lop)} (${r.quan_so} SV)</td>
-                        <td>${esc(r.ten_mon_hoc)}${own ? '<br/><span class="badge badge-success">Môn bạn phụ trách</span>' : ''}</td>
+                        <td>${esc(r.ten_mon_hoc)}${orderFirstRoom ? `<br/><small>Phòng: <strong>${esc(orderFirstRoom)}</strong></small>` : ''}${own ? ' <span class="badge badge-success">Phòng bạn phụ trách</span>' : ''}</td>
                         <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
                         <td>${statusBadge(r.trang_thai)}</td>
                       </tr>
@@ -1542,17 +1876,22 @@
             ${selected ? `
               ${isEmployee && !canEditSession ? `
                 <div class="alert-box invalid" style="margin-bottom: 12px;">
-                  🔒 Bạn phụ trách môn <strong>${esc(myEmpSub?.ten || 'Chưa phân công')}</strong>. Buổi học này thuộc môn <strong>${esc(selected.ten_mon_hoc)}</strong> (${esc(selected.nhan_vien_phu_trach)}) — bạn chỉ có quyền xem, không thể cập nhật hay dời lịch.
+                  🔒 Bạn phụ trách phòng <strong>${esc(myEmpRoom?.ma ? `${myEmpRoom.ma} - ${myEmpRoom.ten}` : 'Chưa phân công')}</strong>. Buổi học này thuộc phòng <strong>${esc(selected.ma_phong)}</strong> (${esc(selected.nhan_vien_phu_trach)}) — bạn chỉ có quyền xem, không thể cập nhật hay dời lịch.
                 </div>
               ` : ''}
               <form id="xl-form" class="form-grid-2">
                 <div class="field"><label>Mã lịch phòng</label><input class="input" value="${esc(selected.ma_lich_phong)}" readonly /></div>
                 <div class="field"><label>Lớp / Môn</label><input class="input" value="${esc(`${selected.ten_lop} - ${selected.ten_mon_hoc}`)}" readonly /></div>
                 <div class="field">
-                  <label>Phòng TH</label>
-                  <select class="select" name="ma_phong" ${!canEditSession ? 'disabled' : ''}>
-                    ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${selected.ma_phong === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)}</option>`).join('')}
-                  </select>
+                  <label>Phòng TH${isEmployee ? ' (cố định theo phòng phụ trách)' : ''}</label>
+                  ${isEmployee ? `
+                    <input class="input" value="${esc(`${selected.ma_phong} - ${(state.snapshot.phongThucHanh.find(p => p.ma_phong === selected.ma_phong)?.ten_phong) || ''}`)}" readonly />
+                    <input type="hidden" name="ma_phong" value="${esc(selected.ma_phong)}" />
+                  ` : `
+                    <select class="select" name="ma_phong" ${!canEditSession ? 'disabled' : ''}>
+                      ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${selected.ma_phong === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)}</option>`).join('')}
+                    </select>
+                  `}
                 </div>
                 <div class="field">
                   <label>Ngày học (dd/mm/yyyy)</label>
@@ -1571,8 +1910,8 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label>NV phụ trách (theo môn học)</label>
-                  <input class="input" value="${esc(selected.nhan_vien_phu_trach)}" readonly title="Nhân viên phụ trách được phân công cố định theo môn học" />
+                  <label>NV phụ trách (theo phòng học)</label>
+                  <input class="input" value="${esc(selected.nhan_vien_phu_trach)}" readonly title="Nhân viên phụ trách được phân công cố định theo phòng học" />
                 </div>
                 <div class="field">
                   <label>Trạng thái</label>
@@ -1586,8 +1925,8 @@
                 </div>
                 ${isEmployee ? `
                   <div class="btn-row form-span-2">
-                    <button type="button" class="btn btn-primary" id="xl-update-status-btn" ${!canEditSession ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được cập nhật"' : ''}>Cập nhật trạng thái</button>
-                    <button type="button" class="btn btn-warning" id="xl-reschedule-btn" ${!canEditSession ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được dời lịch"' : ''}>Điều chỉnh / Dời lịch</button>
+                    <button type="button" class="btn btn-primary" id="xl-update-status-btn" ${!canEditSession ? 'disabled title="Chỉ nhân viên phụ trách phòng học này mới được cập nhật"' : ''}>Cập nhật trạng thái</button>
+                    <button type="button" class="btn btn-warning" id="xl-reschedule-btn" ${!canEditSession ? 'disabled title="Chỉ nhân viên phụ trách phòng học này mới được dời lịch"' : ''}>Điều chỉnh / Dời lịch</button>
                   </div>
                 ` : ''}
               </form>
@@ -1608,7 +1947,7 @@
     if (isEmployee) {
       const cBtn = container.querySelector('#xl-confirm-day-btn');
       if (cBtn) cBtn.onclick = () => {
-        const myLabel = `${state.session.maHoSo || ''} - ${state.session.hoTen || ''}${myEmpSub?.ten ? ` (${myEmpSub.ten})` : ''}`;
+        const myLabel = `${state.session.maHoSo || ''} - ${state.session.hoTen || ''}${myEmpRoom?.ma ? ` (${myEmpRoom.ma} - ${myEmpRoom.ten})` : ''}`;
         const myValue = `${state.session.maHoSo || ''} - ${state.session.hoTen || ''}`;
         openModal('Xác Nhận Hoàn Thành Ca Trực Theo Ngày (sp_XacNhanHoanThanhTheoNgay)', `
           <form id="confirm-day-form" class="form-grid-2">
@@ -1619,7 +1958,7 @@
               <input type="hidden" name="nhan_vien_phu_trach" value="${esc(myValue)}" />
             </div>
             <div class="btn-row form-span-2">
-              <button type="submit" class="btn btn-success">Xác nhận hoàn thành các buổi môn bạn phụ trách trong ngày</button>
+              <button type="submit" class="btn btn-success">Xác nhận hoàn thành các buổi tại phòng bạn phụ trách trong ngày</button>
             </div>
           </form>
         `);
@@ -1684,14 +2023,22 @@
     }
   }
 
-  // --- 5. PHÒNG THỰC HÀNH ---
+  // --- 5. PHÒNG THỰC HÀNH (GV: khoảng ngày + chọn thứ; NV: Tìm phòng trống hiển thị cột tiết dọc trắng/xám chỉ xem; Admin: quản lý phòng) ---
   function renderPhongThucHanh(container) {
-    const canEdit = state.session.vaiTro === 'TruongTrungTam';
-    const fNgay = state.selectedIds.ph_ngay || todayVN();
-    const fBD = state.selectedIds.ph_tietBD || 1;
-    const fKT = state.selectedIds.ph_tietKT || 3;
+    const isAdmin = state.session.vaiTro === 'TruongTrungTam';
+    const isEmployee = state.session.vaiTro === 'NhanVien';
+    const canEdit = isAdmin;
+    const myEmpRoom = isEmployee ? getCurrentEmployeeRoom() : null;
+
+    const fTu = state.selectedIds.ph_tuNgay || todayVN();
+    const fDen = state.selectedIds.ph_denNgay || todayVN();
+    const fThu = state.selectedIds.ph_thu || '';
+    const fCaHoc = state.selectedIds.ph_caHoc || 'SANG';
     const fSC = Number(state.selectedIds.ph_sucChua || 0);
     const fTT = state.selectedIds.ph_tt || '';
+    const fCaSang = state.selectedIds.ph_caSang !== false; // default checked
+    const fCaChieu = Boolean(state.selectedIds.ph_caChieu);
+    const slotResult = state.selectedIds.ph_slotResult || null;
 
     let rooms = state.snapshot.phongThucHanh.filter(r =>
       Number(r.suc_chua) >= fSC && (!fTT || r.trang_thai === fTT)
@@ -1701,57 +2048,181 @@
     }
 
     const selected = rooms.find(r => r.ma_phong === state.selectedIds.phong) || null;
+    const validDays = (parseVNDate(fTu) && parseVNDate(fDen) && parseVNDate(fTu) <= parseVNDate(fDen))
+      ? new Set(getValidWeekdaysBetween(fTu, fDen) || [])
+      : null;
+    const selectedThuSet = new Set(parseWeekdayList(fThu));
 
     container.innerHTML = `
-      <div class="card">
-        <div class="card-header">
-          <h3>Tra Cứu Phòng Thực Hành & Phòng Trống</h3>
-          ${Array.isArray(state.viewFilters.availableRoomIds)
-            ? '<button type="button" class="btn btn-sm btn-ghost" id="ph-reset-avail">Hiện tất cả phòng</button>'
-            : ''}
+      ${isEmployee ? `
+        <div class="card">
+          <div class="card-header">
+            <h3>Tìm Phòng Trống (Kiểm Tra Khung Tiết Trống / Bận)</h3>
+            ${myEmpRoom?.ma ? `<span class="badge badge-info">Phòng bạn phụ trách: ${esc(myEmpRoom.ma)} - ${esc(myEmpRoom.ten)}</span>` : ''}
+          </div>
+          <div class="card-body">
+            <div class="filter-grid" style="margin-bottom: 14px;">
+              <div class="field sm"><label>Ngày bắt đầu</label>${datePickerField({ id: 'ph-f-tu', value: fTu })}</div>
+              <div class="field sm"><label>Ngày kết thúc</label>${datePickerField({ id: 'ph-f-den', value: fDen })}</div>
+              <div class="field sm">
+                <label>Sức chứa ≥</label>
+                <select class="select" id="ph-f-sc">
+                  ${[0, 20, 25, 35, 40, 45, 48].map(n => `<option value="${n}" ${fSC === n ? 'selected' : ''}>${n === 0 ? 'Tất cả' : `${n} máy`}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field sm">
+                <label>Trạng thái</label>
+                <select class="select" id="ph-f-tt">
+                  <option value="">Tất cả</option>
+                  <option value="Sẵn sàng (1)" ${fTT === 'Sẵn sàng (1)' ? 'selected' : ''}>Sẵn sàng (1)</option>
+                  <option value="Bảo trì (0)" ${fTT === 'Bảo trì (0)' ? 'selected' : ''}>Bảo trì (0)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="nv-slot-finder">
+              <div class="nv-sf-col">
+                <div class="nv-sf-title">Thứ kiểm tra</div>
+                <div class="nv-sf-vertical-list" id="ph-nv-thu-list">
+                  ${WEEKDAY_CHOICES.map(d => {
+                    const shortD = d.replace('Thứ ', 'T');
+                    const dis = Boolean(validDays && !validDays.has(d));
+                    const chk = !dis && selectedThuSet.has(d);
+                    return `
+                      <label class="nv-sf-check${chk ? ' checked' : ''}${dis ? ' disabled' : ''}">
+                        <input type="checkbox" value="${esc(d)}" ${chk ? 'checked' : ''} ${dis ? 'disabled' : ''} />
+                        <span><strong>${esc(shortD)}</strong> (${esc(d)})</span>
+                      </label>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+
+              <div class="nv-sf-col">
+                <div class="nv-sf-title">Ca kiểm tra</div>
+                <div class="nv-sf-vertical-list">
+                  <label class="nv-sf-check${fCaSang ? ' checked' : ''}">
+                    <input type="checkbox" id="ph-nv-ca-sang" ${fCaSang ? 'checked' : ''} />
+                    <span>☀️ Ca Sáng (Tiết 1 – 6)</span>
+                  </label>
+                  <label class="nv-sf-check${fCaChieu ? ' checked' : ''}">
+                    <input type="checkbox" id="ph-nv-ca-chieu" ${fCaChieu ? 'checked' : ''} />
+                    <span>🌤 Ca Chiều (Tiết 7 – 12)</span>
+                  </label>
+                </div>
+                <div class="nv-sf-legend">
+                  <div><span class="slot-swatch free"></span> Trống (còn trống tất cả các ngày)</div>
+                  <div><span class="slot-swatch busy"></span> Đã có người học (không thể thao tác)</div>
+                </div>
+              </div>
+
+              <div class="nv-sf-col nv-sf-result-col">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+                  <div class="nv-sf-title" style="margin:0;">Kết quả kiểm tra khung tiết (chỉ xem)</div>
+                  <button type="button" class="btn btn-cyan" id="ph-nv-search-btn">Bắt đầu tìm kiếm</button>
+                </div>
+                ${slotResult ? `
+                  <div class="nv-sf-meta">
+                    Kiểm tra <strong>${slotResult.dates.length}</strong> ngày: ${esc(slotResult.dates.slice(0, 8).join(', '))}${slotResult.dates.length > 8 ? '...' : ''}
+                  </div>
+                  <div class="nv-sf-rooms-grid" aria-readonly="true">
+                    ${slotResult.rooms.length === 0 ? '<p class="alert-box">Không có phòng nào thỏa điều kiện lọc.</p>' :
+                      [...slotResult.rooms]
+                        .sort((a, b) => (a.ma_phong === myEmpRoom?.ma ? -1 : (b.ma_phong === myEmpRoom?.ma ? 1 : a.ma_phong.localeCompare(b.ma_phong))))
+                        .map(rm => `
+                        <div class="nv-sf-room-card${rm.ma_phong === myEmpRoom?.ma ? ' own-room' : ''}">
+                          <div class="nv-sf-room-head">
+                            <strong>${esc(rm.ma_phong)} - ${esc(rm.ten_phong)}</strong>
+                            <span>${rm.suc_chua} máy • ${esc(rm.trang_thai)}${rm.ma_phong === myEmpRoom?.ma ? ' • ★ Phòng của bạn' : ''}</span>
+                          </div>
+                          <div class="nv-sf-period-list">
+                            ${rm.slots.map(sl => `
+                              <div class="nv-sf-period-row ${sl.busy ? 'busy' : 'free'}">
+                                <span class="nv-sf-period-num">Tiết ${sl.tiet}</span>
+                                <span class="nv-sf-period-status">${sl.busy ? esc(sl.details.slice(0, 2).join(' | ') + (sl.details.length > 2 ? ` (+${sl.details.length - 2})` : '')) : 'Còn trống'}</span>
+                              </div>
+                            `).join('')}
+                          </div>
+                        </div>
+                      `).join('')}
+                  </div>
+                ` : '<p class="alert-box">Chọn khoảng ngày, tick Thứ và Ca Sáng / Ca Chiều rồi bấm <strong>Bắt đầu tìm kiếm</strong> để xem bảng tiết trống (trắng) / bận (xám).</p>'}
+              </div>
+            </div>
+          </div>
         </div>
-        <div class="card-body filter-grid">
-          <div class="field sm"><label>Ngày kiểm tra</label>${datePickerField({ id: 'ph-f-ngay', value: fNgay })}</div>
-          <div class="field sm">
-            <label>Tiết BĐ</label>
-            <select class="select" id="ph-f-bd">${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(fBD) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}</select>
+      ` : `
+        <div class="card">
+          <div class="card-header">
+            <h3>Tra Cứu Phòng Thực Hành & Phòng Trống</h3>
+            ${Array.isArray(state.viewFilters.availableRoomIds)
+              ? '<button type="button" class="btn btn-sm btn-ghost" id="ph-reset-avail">Hiện tất cả phòng</button>'
+              : ''}
           </div>
-          <div class="field sm">
-            <label>Tiết KT</label>
-            <select class="select" id="ph-f-kt">${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(fKT) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}</select>
+          <div class="card-body">
+            <div class="filter-grid">
+              <div class="field sm"><label>Ngày bắt đầu</label>${datePickerField({ id: 'ph-f-tu', value: fTu })}</div>
+              <div class="field sm"><label>Ngày kết thúc</label>${datePickerField({ id: 'ph-f-den', value: fDen })}</div>
+              <div class="field">
+                <label>Ca học kiểm tra</label>
+                <select class="select" id="ph-f-ca">
+                  <option value="SANG" ${fCaHoc === 'SANG' ? 'selected' : ''}>Ca Sáng (Tiết 1–6)</option>
+                  <option value="CHIEU" ${fCaHoc === 'CHIEU' ? 'selected' : ''}>Ca Chiều (Tiết 7–12)</option>
+                  <option value="CA_NGAY" ${fCaHoc === 'CA_NGAY' ? 'selected' : ''}>Cả ngày (Tiết 1–12)</option>
+                </select>
+              </div>
+              <div class="field sm">
+                <label>Sức chứa ≥</label>
+                <select class="select" id="ph-f-sc">
+                  ${[0, 20, 25, 35, 40, 45, 48].map(n => `<option value="${n}" ${fSC === n ? 'selected' : ''}>${n === 0 ? 'Tất cả' : `${n} máy`}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field sm">
+                <label>Trạng thái</label>
+                <select class="select" id="ph-f-tt">
+                  <option value="">Tất cả</option>
+                  <option value="Sẵn sàng (1)" ${fTT === 'Sẵn sàng (1)' ? 'selected' : ''}>Sẵn sàng (1)</option>
+                  <option value="Bảo trì (0)" ${fTT === 'Bảo trì (0)' ? 'selected' : ''}>Bảo trì (0)</option>
+                </select>
+              </div>
+            </div>
+            <div style="margin-top: 12px; display:flex; align-items:flex-end; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+              <div class="field" style="flex:1; min-width:260px;">
+                <label>Tick chọn Thứ kiểm tra (để trống = kiểm tra tất cả các ngày trong khoảng)</label>
+                <div class="weekday-group" id="ph-gv-thu-group">
+                  ${WEEKDAY_CHOICES.map(d => {
+                    const dis = Boolean(validDays && !validDays.has(d));
+                    const chk = !dis && selectedThuSet.has(d);
+                    return `
+                      <label class="weekday-chip${chk ? ' checked' : ''}${dis ? ' disabled' : ''}">
+                        <input type="checkbox" value="${esc(d)}" ${chk ? 'checked' : ''} ${dis ? 'disabled' : ''} />
+                        <span>${esc(d)}</span>
+                      </label>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+              <button type="button" class="btn btn-cyan" id="ph-find-avail">Tìm phòng trống theo khoảng ngày &amp; thứ</button>
+            </div>
           </div>
-          <div class="field sm">
-            <label>Sức chứa ≥</label>
-            <select class="select" id="ph-f-sc">
-              ${[0, 30, 35, 40, 45].map(n => `<option value="${n}" ${fSC === n ? 'selected' : ''}>${n === 0 ? 'Tất cả' : `${n} máy`}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field sm">
-            <label>Trạng thái</label>
-            <select class="select" id="ph-f-tt">
-              <option value="">Tất cả</option>
-              <option value="Sẵn sàng (1)" ${fTT === 'Sẵn sàng (1)' ? 'selected' : ''}>Sẵn sàng (1)</option>
-              <option value="Bảo trì (0)" ${fTT === 'Bảo trì (0)' ? 'selected' : ''}>Bảo trì (0)</option>
-            </select>
-          </div>
-          <button type="button" class="btn btn-cyan" id="ph-find-avail">Tìm phòng trống theo ngày & tiết</button>
         </div>
-      </div>
+      `}
 
       <div class="split-grid">
         <div class="card">
           <div class="card-header"><h3>Danh Sách Phòng Thực Hành (${rooms.length})</h3></div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Mã phòng</th><th>Tên phòng</th><th>Vị trí</th><th>Sức chứa</th><th>Trạng thái</th></tr></thead>
+              <thead><tr><th>Mã phòng</th><th>Tên phòng</th><th>Vị trí</th><th>Sức chứa</th><th>NV phụ trách</th><th>Trạng thái</th></tr></thead>
               <tbody>
-                ${rooms.length === 0 ? '<tr><td colspan="5" class="empty-row">Không có phòng trống thỏa mãn điều kiện.</td></tr>' :
+                ${rooms.length === 0 ? '<tr><td colspan="6" class="empty-row">Không có phòng trống thỏa mãn điều kiện.</td></tr>' :
                   rooms.map(r => `
                     <tr data-row-id="${esc(r.ma_phong)}" class="${selected?.ma_phong === r.ma_phong ? 'selected' : ''}">
                       <td><strong>${esc(r.ma_phong)}</strong></td>
                       <td>${esc(r.ten_phong)}</td>
                       <td>${esc(r.vi_tri)}</td>
                       <td>${r.suc_chua} máy</td>
+                      <td>${esc(getStaffForRoom(r.ma_phong))}</td>
                       <td>${statusBadge(r.trang_thai)}</td>
                     </tr>
                   `).join('')}
@@ -1792,29 +2263,84 @@
       </div>
     `;
 
-    container.querySelector('#ph-f-ngay').onchange = (e) => { state.selectedIds.ph_ngay = e.target.value; };
-    container.querySelector('#ph-f-bd').onchange = (e) => { state.selectedIds.ph_tietBD = e.target.value; };
-    container.querySelector('#ph-f-kt').onchange = (e) => { state.selectedIds.ph_tietKT = e.target.value; };
+    const tuEl = container.querySelector('#ph-f-tu');
+    const denEl = container.querySelector('#ph-f-den');
+    if (tuEl) tuEl.onchange = (e) => { state.selectedIds.ph_tuNgay = e.target.value; renderPagePreserveFocus(); };
+    if (denEl) denEl.onchange = (e) => { state.selectedIds.ph_denNgay = e.target.value; renderPagePreserveFocus(); };
     container.querySelector('#ph-f-sc').onchange = (e) => { state.selectedIds.ph_sucChua = e.target.value; state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
     container.querySelector('#ph-f-tt').onchange = (e) => { state.selectedIds.ph_tt = e.target.value; state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
 
-    const resetBtn = container.querySelector('#ph-reset-avail');
-    if (resetBtn) resetBtn.onclick = () => { state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
     const clr = container.querySelector('#ph-clear-btn');
     if (clr) clr.onclick = () => { state.selectedIds.phong = null; renderPagePreserveFocus(); };
 
-    container.querySelector('#ph-find-avail').onclick = async () => {
-      const ngay = container.querySelector('#ph-f-ngay').value;
-      const tietBD = container.querySelector('#ph-f-bd').value;
-      const tietKT = container.querySelector('#ph-f-kt').value;
-      const sucChua = container.querySelector('#ph-f-sc').value;
-      try {
-        const res = await api(`/api/phong-trong?ngay=${encodeURIComponent(ngay)}&tietBD=${tietBD}&tietKT=${tietKT}&sucChua=${sucChua}`);
-        state.viewFilters.availableRoomIds = res.rooms.map(r => r.ma_phong);
-        toast(`Tìm thấy ${res.rooms.length} phòng trống phù hợp.`, 'success');
-        renderPagePreserveFocus();
-      } catch (err) { toast(err.message, 'error'); }
-    };
+    if (isEmployee) {
+      container.querySelectorAll('#ph-nv-thu-list input[type="checkbox"]').forEach(cb => {
+        cb.onchange = () => {
+          const picked = [...container.querySelectorAll('#ph-nv-thu-list input[type="checkbox"]:checked')].map(x => x.value);
+          state.selectedIds.ph_thu = picked.join(', ');
+          renderPagePreserveFocus();
+        };
+      });
+      container.querySelector('#ph-nv-ca-sang').onchange = (e) => { state.selectedIds.ph_caSang = e.target.checked; renderPagePreserveFocus(); };
+      container.querySelector('#ph-nv-ca-chieu').onchange = (e) => { state.selectedIds.ph_caChieu = e.target.checked; renderPagePreserveFocus(); };
+      container.querySelector('#ph-nv-search-btn').onclick = async () => {
+        const tuNgay = container.querySelector('#ph-f-tu').value;
+        const denNgay = container.querySelector('#ph-f-den').value;
+        const pickedThu = [...container.querySelectorAll('#ph-nv-thu-list input[type="checkbox"]:checked')].map(x => x.value);
+        const cas = [];
+        if (container.querySelector('#ph-nv-ca-sang').checked) cas.push('SANG');
+        if (container.querySelector('#ph-nv-ca-chieu').checked) cas.push('CHIEU');
+        if (cas.length === 0) {
+          toast('Vui lòng tick chọn ít nhất Ca Sáng hoặc Ca Chiều!', 'error');
+          return;
+        }
+        try {
+          const q = new URLSearchParams({
+            tuNgay,
+            denNgay,
+            thu: pickedThu.join(','),
+            ca: cas.join(','),
+            sucChua: String(fSC || 0),
+            trangThai: fTT || ''
+          });
+          const res = await api(`/api/phong-trong/slots?${q.toString()}`);
+          state.selectedIds.ph_slotResult = res;
+          toast(`Đã kiểm tra ${res.rooms.length} phòng trong ${res.dates.length} ngày.`, 'success');
+          renderPagePreserveFocus();
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    } else {
+      const caEl = container.querySelector('#ph-f-ca');
+      if (caEl) caEl.onchange = (e) => { state.selectedIds.ph_caHoc = e.target.value; };
+      const resetBtn = container.querySelector('#ph-reset-avail');
+      if (resetBtn) resetBtn.onclick = () => { state.viewFilters.availableRoomIds = null; renderPagePreserveFocus(); };
+      container.querySelectorAll('#ph-gv-thu-group input[type="checkbox"]').forEach(cb => {
+        cb.onchange = () => {
+          const picked = [...container.querySelectorAll('#ph-gv-thu-group input[type="checkbox"]:checked')].map(x => x.value);
+          state.selectedIds.ph_thu = picked.join(', ');
+          renderPagePreserveFocus();
+        };
+      });
+      container.querySelector('#ph-find-avail').onclick = async () => {
+        const tuNgay = container.querySelector('#ph-f-tu').value;
+        const denNgay = container.querySelector('#ph-f-den').value;
+        const pickedThu = [...container.querySelectorAll('#ph-gv-thu-group input[type="checkbox"]:checked')].map(x => x.value);
+        const caHoc = container.querySelector('#ph-f-ca').value;
+        const tietBD = caHoc === 'CHIEU' ? '7' : '1';
+        const tietKT = caHoc === 'SANG' ? '6' : '12';
+        const sucChua = container.querySelector('#ph-f-sc').value;
+        const trangThai = container.querySelector('#ph-f-tt').value;
+        try {
+          const q = new URLSearchParams({
+            tuNgay, denNgay, thu: pickedThu.join(','), tietBD, tietKT, sucChua, trangThai
+          });
+          const res = await api(`/api/phong-trong?${q.toString()}`);
+          state.viewFilters.availableRoomIds = res.rooms.map(r => r.ma_phong);
+          toast(`Tìm thấy ${res.rooms.length} phòng trống phù hợp.`, 'success');
+          renderPagePreserveFocus();
+        } catch (err) { toast(err.message, 'error'); }
+      };
+    }
 
     container.querySelectorAll('[data-row-id]').forEach(tr => {
       tr.onclick = () => { state.selectedIds.phong = tr.dataset.rowId; renderPagePreserveFocus(); };
@@ -1880,14 +2406,16 @@
     }
   }
 
-  // --- 6. XẾP LỊCH CHI TIẾT (NHÂN VIÊN) ---
+  // --- 6. XẾP LỊCH CHI TIẾT (NHÂN VIÊN: chỉ hiện đơn phòng mình phụ trách, bỏ gợi ý phòng, chọn tiết riêng từng Thứ-Ca) ---
   function renderXepLich(container) {
     const fMa = state.selectedIds.xep_fMa || '';
     const fGV = state.selectedIds.xep_fGV || '';
     const fStatus = state.selectedIds.xep_fStatus || '';
+    const myEmpRoom = getCurrentEmployeeRoom();
 
     const regs = state.snapshot.banDangKy.filter(r => {
       if (r.trang_thai.startsWith('Từ chối') || r.trang_thai.startsWith('Đã hủy')) return false;
+      if (myEmpRoom?.ma && r.ma_phong_mong_muon !== myEmpRoom.ma) return false;
       if (fMa && !r.ma_dang_ky.toLowerCase().includes(fMa.toLowerCase())) return false;
       if (fGV && r.giao_vien !== fGV) return false;
       if (fStatus === 'chua_du' && r.so_buoi_da_xep >= r.tong_so_buoi) return false;
@@ -1898,32 +2426,48 @@
     const selectedReg = regs.find(r => r.ma_dang_ky === state.selectedIds.xepLichReg) || null;
     const generated = selectedReg
       ? state.snapshot.lichPhong.filter(l => l.ma_dang_ky === selectedReg.ma_dang_ky)
-      : state.snapshot.lichPhong;
+      : state.snapshot.lichPhong.filter(l => !myEmpRoom?.ma || l.ma_phong === myEmpRoom.ma);
     const [tBD, tKT] = parseTietRange(selectedReg?.tiet_mong_muon || '1 - 3');
     const remaining = selectedReg ? Math.max(1, selectedReg.tong_so_buoi - selectedReg.so_buoi_da_xep) : '';
     const regSig = selectedReg
-      ? `${selectedReg.ma_dang_ky}|${selectedReg.ngay_bat_dau}|${selectedReg.ngay_ket_thuc}|${selectedReg.tiet_mong_muon}|${selectedReg.ten_lop}|${selectedReg.tong_so_buoi}|${selectedReg.thu_trong_tuan}`
+      ? `${selectedReg.ma_dang_ky}|${selectedReg.ngay_bat_dau}|${selectedReg.ngay_ket_thuc}|${selectedReg.tiet_mong_muon}|${selectedReg.ten_lop}|${selectedReg.tong_so_buoi}|${selectedReg.thu_trong_tuan}|${selectedReg.ma_phong_mong_muon || ''}`
       : '';
-    const autoStaff = selectedReg ? getStaffForSubject(selectedReg.ten_mon_hoc) : '';
+    const defaultRoom = myEmpRoom?.ma || selectedReg?.ma_phong_mong_muon || state.snapshot.phongThucHanh[0]?.ma_phong || 'PH01';
+    const roomObj = state.snapshot.phongThucHanh.find(p => p.ma_phong === defaultRoom);
+
     if (selectedReg && (!state.selectedIds.xepDraft || state.selectedIds.xepDraft._sig !== regSig)) {
+      const regFallbackShift = Number(tBD) >= 7 ? 'CHIEU' : 'SANG';
+      const parsedSlots = parseWeekdayShiftSlots(selectedReg.thu_trong_tuan || 'Thứ 2', regFallbackShift);
+      const initSlots = (parsedSlots.length > 0 ? parsedSlots : [{ thu: 'Thứ 2', ca: regFallbackShift }]).map(sl => {
+        const isChieu = sl.ca === 'CHIEU';
+        const defBD = isChieu ? (tBD >= 7 && tBD <= 12 ? tBD : 7) : (tBD >= 1 && tBD <= 6 ? tBD : 1);
+        const defKT = isChieu ? (tKT >= defBD && tKT <= 12 ? tKT : Math.min(12, defBD + 2)) : (tKT >= defBD && tKT <= 6 ? tKT : Math.min(6, defBD + 2));
+        return {
+          thu: sl.thu,
+          ca: sl.ca,
+          checked: true,
+          tiet_bat_dau: defBD,
+          tiet_ket_thuc: defKT
+        };
+      });
       state.selectedIds.xepDraft = {
         _sig: regSig,
         ma_dang_ky: selectedReg.ma_dang_ky,
-        ma_phong: state.snapshot.phongThucHanh[0]?.ma_phong || 'PH01',
-        nhan_vien_phu_trach: autoStaff,
+        ma_phong: defaultRoom,
+        nhan_vien_phu_trach: getStaffForRoom(defaultRoom),
         so_buoi_can_xep: String(remaining),
         ngay_bat_dau: selectedReg.ngay_bat_dau,
         ngay_ket_thuc: selectedReg.ngay_ket_thuc,
-        tiet_bat_dau: String(tBD || 1),
-        tiet_ket_thuc: String(tKT || 3)
+        slots: initSlots
       };
       state.selectedIds.xepCheckResult = null;
     }
     const draft = state.selectedIds.xepDraft || {};
+    const draftSlots = Array.isArray(draft.slots) ? draft.slots : [];
+    const autoStaff = selectedReg ? getStaffForRoom(defaultRoom) : '';
     const checkResult = state.selectedIds.xepCheckResult || null;
-    const suggestResult = state.selectedIds.xepSuggest || null;
-    const myEmpSub = getCurrentEmployeeSubject();
-    const canEditReg = Boolean(selectedReg && canEmployeeActOnSubject(selectedReg.ten_mon_hoc));
+    const targetOrderRoom = selectedReg?.ma_phong_mong_muon || defaultRoom;
+    const canEditReg = Boolean(selectedReg && canEmployeeActOnRoom(targetOrderRoom));
     const canGenerate = Boolean(selectedReg && canEditReg && checkResult && checkResult.valid);
     const wf = selectedReg ? (selectedReg.trang_thai_xu_ly || 'MOI') : 'MOI';
     const showRequestRevisionBtn = Boolean(selectedReg && canEditReg && checkResult && !checkResult.valid && wf !== 'CHO_GV_SUA' && wf !== 'CHO_ADMIN_TU_CHOI');
@@ -1932,7 +2476,10 @@
 
     container.innerHTML = `
       <div class="card">
-        <div class="card-header"><h3>Tìm Kiếm Bản Đăng Ký Cần Xếp Lịch</h3></div>
+        <div class="card-header">
+          <h3>Tìm Kiếm Bản Đăng Ký Cần Xếp Lịch</h3>
+          ${myEmpRoom?.ma ? `<span class="badge badge-info">Phòng phụ trách: ${esc(myEmpRoom.ma)} - ${esc(myEmpRoom.ten)}</span>` : ''}
+        </div>
         <div class="card-body filter-grid">
           <div class="field"><label>Mã đăng ký</label><input class="input" id="xep-f-ma" value="${esc(fMa)}" placeholder="Nhập mã BDK..." /></div>
           <div class="field">
@@ -1956,25 +2503,24 @@
       <div class="split-grid">
         <div style="display: flex; flex-direction: column; gap: 16px;">
           <div class="card">
-            <div class="card-header"><h3>Danh Sách Bản Đăng Ký Cần Xếp (${regs.length})</h3></div>
+            <div class="card-header">
+              <h3>Bản Đăng Ký Phòng ${esc(myEmpRoom?.ma || '')} (${regs.length})</h3>
+            </div>
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>Mã ĐK</th><th>Giáo viên</th><th>Lớp / Quân số</th><th>Môn học</th><th>Đã xếp / Tổng</th><th>Trạng thái</th></tr></thead>
+                <thead><tr><th>Mã ĐK</th><th>Giáo viên</th><th>Lớp / Quân số</th><th>Môn học &amp; Thứ/Ca</th><th>Đã xếp / Tổng</th><th>Trạng thái</th></tr></thead>
                 <tbody>
-                  ${regs.length === 0 ? '<tr><td colspan="6" class="empty-row">Không có bản đăng ký cần xếp lịch.</td></tr>' :
-                    regs.map(r => {
-                      const own = canEmployeeActOnSubject(r.ten_mon_hoc);
-                      return `
+                  ${regs.length === 0 ? '<tr><td colspan="6" class="empty-row">Không có bản đăng ký nào gửi tới phòng bạn phụ trách.</td></tr>' :
+                    regs.map(r => `
                       <tr data-reg-id="${esc(r.ma_dang_ky)}" class="${selectedReg?.ma_dang_ky === r.ma_dang_ky ? 'selected' : ''}">
                         <td><strong>${esc(r.ma_dang_ky)}</strong></td>
                         <td>${esc(r.giao_vien)}</td>
                         <td>${esc(r.ten_lop)} (${r.quan_so} SV)</td>
-                        <td>${esc(r.ten_mon_hoc)}${own ? '<br/><span class="badge badge-success">Môn bạn phụ trách</span>' : ''}</td>
+                        <td>${esc(r.ten_mon_hoc)}<br/><small>${esc(r.thu_trong_tuan)}</small></td>
                         <td>${r.so_buoi_da_xep} / ${r.tong_so_buoi}${r.so_tiet_con_lai ? `<br/><small>Còn ${r.so_tiet_con_lai} tiết</small>` : ''}</td>
                         <td>${statusBadge(r.trang_thai)}${workflowBadge(r) ? `<br/>${workflowBadge(r)}` : ''}</td>
                       </tr>
-                    `;
-                    }).join('')}
+                    `).join('')}
                 </tbody>
               </table>
             </div>
@@ -2005,79 +2551,76 @@
 
         <div class="card">
           <div class="card-header">
-            <h3>Phân Bổ Phòng & Sinh Lịch</h3>
+            <h3>Phân Bổ Phòng &amp; Sinh Lịch</h3>
             ${selectedReg ? '<button type="button" class="btn btn-sm btn-ghost" id="xep-clear-btn">Làm trống</button>' : ''}
           </div>
           <div class="card-body">
             ${selectedReg ? `
-              ${!canEditReg ? `
-                <div class="alert-box invalid" style="margin-bottom: 12px;">
-                  🔒 Bạn phụ trách môn <strong>${esc(myEmpSub?.ten || 'Chưa phân công')}</strong>. Đơn <strong>${esc(selectedReg.ma_dang_ky)}</strong> thuộc môn <strong>${esc(selectedReg.ten_mon_hoc)}</strong> (do ${esc(autoStaff)} phụ trách) — bạn chỉ có quyền xem, không thể xếp lịch hay thao tác.
-                </div>
-              ` : ''}
               <form id="xep-form" class="form-grid-2">
                 <div class="field"><label>Mã đăng ký</label><input class="input" name="ma_dang_ky" value="${esc(selectedReg.ma_dang_ky)}" readonly /></div>
                 <div class="field"><label>Lớp / Quân số</label><input class="input" value="${esc(`${selectedReg.ten_lop} (${selectedReg.quan_so} SV)`)}" readonly /></div>
                 <div class="field form-span-2">
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-                    <label>Phòng phù hợp</label>
-                    <button type="button" class="btn btn-sm btn-cyan" id="xep-suggest-btn" ${!canEditReg ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được thao tác"' : ''}>Gợi ý phòng phù hợp</button>
-                  </div>
-                  <select class="select" name="ma_phong" data-xep-field="ma_phong" ${!canEditReg ? 'disabled' : ''}>
-                    ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${draft.ma_phong === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)} (${p.suc_chua} máy - ${p.trang_thai})</option>`).join('')}
-                  </select>
-                  ${suggestResult && suggestResult.ma_dang_ky === selectedReg.ma_dang_ky ? `
-                    <div class="suggest-box">
-                      <small><strong>Gợi ý từ SP sp_TimPhongPhuHopChoDangKy (${esc(suggestResult.ngay)}):</strong> ${suggestResult.rooms.length === 0 ? 'Không tìm thấy phòng phù hợp/trống.' : 'Bấm để chọn nhanh phòng tối ưu (dư chỗ ít nhất):'}</small>
-                      ${suggestResult.rooms.length > 0 ? `
-                        <div class="suggest-chips">
-                          ${suggestResult.rooms.map(r => `
-                            <button type="button" class="suggest-chip ${draft.ma_phong === r.ma_phong ? 'active' : ''}" data-pick-room="${esc(r.ma_phong)}" ${!canEditReg ? 'disabled' : ''}>
-                              ${esc(r.ma_phong)} - ${esc(r.ten_phong)} (${r.suc_chua} máy, dư ${r.so_cho_du})
-                            </button>
-                          `).join('')}
-                        </div>
-                      ` : ''}
-                    </div>
-                  ` : ''}
+                  <label>Phòng thực hành (phòng bạn phụ trách)</label>
+                  <input class="input" value="${esc(roomObj ? `${roomObj.ma_phong} - ${roomObj.ten_phong} (${roomObj.suc_chua} máy • ${roomObj.trang_thai})` : defaultRoom)}" readonly />
+                  <input type="hidden" name="ma_phong" value="${esc(defaultRoom)}" />
                 </div>
                 <div class="field">
-                  <label>NV phụ trách (theo môn học)</label>
-                  <input class="input" name="nhan_vien_phu_trach" value="${esc(autoStaff)}" readonly title="Tự động phân công theo môn học của bản đăng ký" />
+                  <label>NV phụ trách (theo phòng học)</label>
+                  <input class="input" name="nhan_vien_phu_trach" value="${esc(autoStaff)}" readonly />
                 </div>
                 <div class="field">
-                  <label>Số buổi cần sinh thêm</label>
-                  <input class="input" type="number" min="1" max="30" name="so_buoi_can_xep" data-xep-field="so_buoi_can_xep" value="${esc(draft.so_buoi_can_xep ?? remaining)}" ${!canEditReg ? 'disabled' : ''} />
+                  <label>Số buổi cần sinh thêm (còn thiếu: ${remaining})</label>
+                  <input class="input" type="number" min="1" max="${Math.max(1, remaining)}" name="so_buoi_can_xep" data-xep-field="so_buoi_can_xep" value="${esc(Math.min(Number(draft.so_buoi_can_xep ?? remaining) || remaining, Math.max(1, remaining)))}" ${!canEditReg || remaining <= 0 ? 'disabled' : ''} />
                 </div>
                 <div class="field"><label>Ngày bắt đầu (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nbd', name: 'ngay_bat_dau', value: draft.ngay_bat_dau ?? selectedReg.ngay_bat_dau, disabled: !canEditReg })}</div>
                 <div class="field"><label>Đến ngày (dd/mm/yyyy)</label>${datePickerField({ id: 'xep-nkt', name: 'ngay_ket_thuc', value: draft.ngay_ket_thuc ?? selectedReg.ngay_ket_thuc, disabled: !canEditReg })}</div>
-                <div class="field">
-                  <label>Tiết bắt đầu</label>
-                  <select class="select" name="tiet_bat_dau" data-xep-field="tiet_bat_dau" ${!canEditReg ? 'disabled' : ''}>
-                    ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(draft.tiet_bat_dau || tBD) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
-                  </select>
+
+                <div class="field form-span-2">
+                  <label>Tick chọn Thứ &amp; Xếp tiết riêng cho từng Thứ – Ca của đơn</label>
+                  <div class="xep-slots-box" id="xep-slots-box">
+                    ${draftSlots.map((sl, idx) => {
+                      const isChieu = sl.ca === 'CHIEU';
+                      const minP = isChieu ? 7 : 1;
+                      const maxP = isChieu ? 12 : 6;
+                      const pOpts = (curVal) => {
+                        let h = '';
+                        for (let n = minP; n <= maxP; n++) {
+                          h += `<option value="${n}" ${Number(curVal) === n ? 'selected' : ''}>Tiết ${n}</option>`;
+                        }
+                        return h;
+                      };
+                      return `
+                        <div class="xep-slot-row${sl.checked ? ' active' : ''}" data-slot-idx="${idx}">
+                          <label class="xep-slot-check">
+                            <input type="checkbox" data-slot-toggle="${idx}" ${sl.checked ? 'checked' : ''} ${!canEditReg ? 'disabled' : ''} />
+                            <span><strong>${esc(sl.thu)}</strong> — ${isChieu ? '🌤 Ca Chiều (7–12)' : '☀️ Ca Sáng (1–6)'}</span>
+                          </label>
+                          <div class="xep-slot-periods">
+                            <select class="select" data-slot-bd="${idx}" ${!canEditReg || !sl.checked ? 'disabled' : ''}>${pOpts(sl.tiet_bat_dau)}</select>
+                            <span class="xep-slot-sep">→</span>
+                            <select class="select" data-slot-kt="${idx}" ${!canEditReg || !sl.checked ? 'disabled' : ''}>${pOpts(sl.tiet_ket_thuc)}</select>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
                 </div>
-                <div class="field">
-                  <label>Tiết kết thúc</label>
-                  <select class="select" name="tiet_ket_thuc" data-xep-field="tiet_ket_thuc" ${!canEditReg ? 'disabled' : ''}>
-                    ${Array.from({ length: 12 }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(draft.tiet_ket_thuc || tKT) === n ? 'selected' : ''}>Tiết ${n}</option>`).join('')}
-                  </select>
-                </div>
+
                 <div class="field form-span-2">
                   <label>Kết quả kiểm tra xung đột</label>
                   <div class="alert-box ${checkResult ? (checkResult.valid ? 'valid' : 'invalid') : ''}">
-                    ${esc(checkResult ? checkResult.message : 'Nhấn "Kiểm tra xung đột" để xác thực điều kiện (trạng thái phòng, sức chứa >= quân số, ngày hợp lệ, không trùng tiết) trước khi mở khóa nút Sinh lịch chi tiết.')}
+                    ${esc(checkResult ? checkResult.message : 'Tick chọn các Thứ cần xếp, chọn Tiết BĐ / KT cho từng Thứ rồi nhấn "Kiểm tra xung đột" để mở khóa nút Sinh lịch chi tiết.')}
                   </div>
                 </div>
                 <div class="btn-row form-span-2">
-                  <button type="button" class="btn btn-warning" id="xep-check-btn" ${!canEditReg ? 'disabled title="Chỉ nhân viên phụ trách môn học này mới được thao tác"' : ''}>Kiểm tra xung đột</button>
-                  <button type="button" class="btn btn-success" id="xep-gen-btn" ${!canGenerate ? 'disabled title="Phải thuộc môn bạn phụ trách và kiểm tra xung đột hợp lệ mới mở khóa"' : ''}>Sinh lịch chi tiết</button>
+                  <button type="button" class="btn btn-warning" id="xep-check-btn" ${!canEditReg ? 'disabled' : ''}>Kiểm tra xung đột</button>
+                  <button type="button" class="btn btn-success" id="xep-gen-btn" ${!canGenerate ? 'disabled title="Phải kiểm tra xung đột hợp lệ mới mở khóa"' : ''}>Sinh lịch chi tiết</button>
                   ${showRequestRevisionBtn ? '<button type="button" class="btn btn-orange" id="xep-req-revise-btn">Gửi Yêu Cầu Sửa Đổi</button>' : ''}
                   ${showRequestRejectBtn ? '<button type="button" class="btn btn-danger" id="xep-req-reject-btn">Gửi Yêu Cầu Từ Chối</button>' : ''}
                   ${showWaitingAdminBtn ? '<button type="button" class="btn btn-danger" disabled>Đã gửi yêu cầu từ chối (chờ Admin)</button>' : ''}
                 </div>
               </form>
-            ` : '<p class="alert-box">Chọn một bản đăng ký ở danh sách bên trái để phân bổ phòng và kiểm tra xung đột.</p>'}
+            ` : '<p class="alert-box">Chọn một bản đăng ký của phòng bạn ở danh sách bên trái để kiểm tra xung đột và xếp tiết chi tiết.</p>'}
           </div>
         </div>
       </div>
@@ -2099,10 +2642,35 @@
     if (clr) clr.onclick = () => { state.selectedIds.xepLichReg = null; state.selectedIds.xepCheckResult = null; state.selectedIds.xepDraft = null; renderPagePreserveFocus(); };
 
     if (selectedReg && canEditReg) {
-      const getPayload = () => ({
-        ...Object.fromEntries(new FormData(container.querySelector('#xep-form'))),
-        nguoi_thuc_hien: state.session.tenDangNhap
-      });
+      const getActiveSlots = () => (state.selectedIds.xepDraft?.slots || [])
+        .filter(sl => sl.checked)
+        .map(sl => ({
+          thu: sl.thu,
+          ca: sl.ca,
+          tiet_bat_dau: Number(sl.tiet_bat_dau),
+          tiet_ket_thuc: Number(sl.tiet_ket_thuc)
+        }));
+
+      const getPayload = () => {
+        const fd = Object.fromEntries(new FormData(container.querySelector('#xep-form')));
+        const activeSlots = getActiveSlots();
+        return {
+          ...fd,
+          slot_configs: activeSlots,
+          tiet_bat_dau: activeSlots[0]?.tiet_bat_dau || 1,
+          tiet_ket_thuc: activeSlots[0]?.tiet_ket_thuc || 3,
+          nguoi_thuc_hien: state.session.tenDangNhap
+        };
+      };
+
+      const recomputeRemainingForChecked = () => {
+        const d = state.selectedIds.xepDraft;
+        if (!d) return;
+        const active = (d.slots || []).filter(s => s.checked);
+        const cnt = countSessionsForShiftSlots(d.ngay_bat_dau, d.ngay_ket_thuc, active);
+        if (cnt > 0) d.so_buoi_can_xep = String(Math.min(cnt, Math.max(1, remaining)));
+      };
+
       const onDraftChange = (field, val, resetCheck = true) => {
         if (state.selectedIds.xepDraft) state.selectedIds.xepDraft[field] = val;
         if (resetCheck && state.selectedIds.xepCheckResult) {
@@ -2110,6 +2678,7 @@
           renderPagePreserveFocus();
         }
       };
+
       container.querySelectorAll('[data-xep-field]').forEach(el => {
         const key = el.dataset.xepField;
         const reset = key !== 'nhan_vien_phu_trach';
@@ -2121,35 +2690,51 @@
       const nbdEl = container.querySelector('#xep-nbd');
       const nktEl = container.querySelector('#xep-nkt');
       if (nbdEl) {
-        nbdEl.onchange = () => onDraftChange('ngay_bat_dau', nbdEl.value, true);
-        nbdEl.oninput = () => onDraftChange('ngay_bat_dau', nbdEl.value, true);
+        nbdEl.onchange = () => { onDraftChange('ngay_bat_dau', nbdEl.value, true); recomputeRemainingForChecked(); renderPagePreserveFocus(); };
       }
       if (nktEl) {
-        nktEl.onchange = () => onDraftChange('ngay_ket_thuc', nktEl.value, true);
-        nktEl.oninput = () => onDraftChange('ngay_ket_thuc', nktEl.value, true);
+        nktEl.onchange = () => { onDraftChange('ngay_ket_thuc', nktEl.value, true); recomputeRemainingForChecked(); renderPagePreserveFocus(); };
       }
 
-      container.querySelectorAll('[data-pick-room]').forEach(btn => {
-        btn.onclick = () => {
-          onDraftChange('ma_phong', btn.dataset.pickRoom, true);
-          renderPagePreserveFocus();
+      container.querySelectorAll('[data-slot-toggle]').forEach(cb => {
+        cb.onchange = () => {
+          const idx = Number(cb.dataset.slotToggle);
+          if (state.selectedIds.xepDraft?.slots?.[idx]) {
+            state.selectedIds.xepDraft.slots[idx].checked = cb.checked;
+            recomputeRemainingForChecked();
+            state.selectedIds.xepCheckResult = null;
+            renderPagePreserveFocus();
+          }
         };
       });
-      const sugBtn = container.querySelector('#xep-suggest-btn');
-      if (sugBtn) {
-        sugBtn.onclick = async () => {
-          try {
-            const payload = getPayload();
-            const res = await api(`/api/xep-lich/suggest-rooms?maDangKy=${encodeURIComponent(selectedReg.ma_dang_ky)}&ngay=${encodeURIComponent(payload.ngay_bat_dau || '')}`);
-            state.selectedIds.xepSuggest = { ma_dang_ky: selectedReg.ma_dang_ky, ngay: res.ngay, rooms: res.rooms || [] };
+      container.querySelectorAll('[data-slot-bd]').forEach(sel => {
+        sel.onchange = () => {
+          const idx = Number(sel.dataset.slotBd);
+          if (state.selectedIds.xepDraft?.slots?.[idx]) {
+            state.selectedIds.xepDraft.slots[idx].tiet_bat_dau = Number(sel.value);
+            state.selectedIds.xepCheckResult = null;
             renderPagePreserveFocus();
-          } catch (err) { toast(err.message, 'error'); }
+          }
         };
-      }
+      });
+      container.querySelectorAll('[data-slot-kt]').forEach(sel => {
+        sel.onchange = () => {
+          const idx = Number(sel.dataset.slotKt);
+          if (state.selectedIds.xepDraft?.slots?.[idx]) {
+            state.selectedIds.xepDraft.slots[idx].tiet_ket_thuc = Number(sel.value);
+            state.selectedIds.xepCheckResult = null;
+            renderPagePreserveFocus();
+          }
+        };
+      });
+
       container.querySelector('#xep-check-btn').onclick = async () => {
         try {
           const payload = getPayload();
-          if (state.selectedIds.xepDraft) Object.assign(state.selectedIds.xepDraft, payload);
+          if (!payload.slot_configs || payload.slot_configs.length === 0) {
+            toast('Vui lòng tick chọn ít nhất 1 Thứ – Ca để kiểm tra xung đột!', 'error');
+            return;
+          }
           const res = await api('/api/xep-lich/check', { method: 'POST', body: JSON.stringify(payload) });
           state.selectedIds.xepCheckResult = res;
           renderPagePreserveFocus();
@@ -2163,7 +2748,6 @@
         try {
           const res = await api('/api/xep-lich/generate', { method: 'POST', body: JSON.stringify(getPayload()) });
           state.snapshot = res.data;
-          state.selectedIds.xepLichReg = null;
           state.selectedIds.xepCheckResult = null;
           state.selectedIds.xepDraft = null;
           toast(`Đã sinh ${res.createdIds.length} buổi thực hành cho ${selectedReg.ma_dang_ky}.`, 'success');
@@ -2489,6 +3073,7 @@
             <select class="select" id="duyet-f-nh">
               <option value="">Tất cả</option>
               <option value="2025-2026" ${fNH === '2025-2026' ? 'selected' : ''}>2025-2026</option>
+              <option value="2026-2027" ${fNH === '2026-2027' ? 'selected' : ''}>2026-2027</option>
             </select>
           </div>
         </div>
@@ -2521,7 +3106,18 @@
           <div class="card-header"><h3>Thông Tin Phê Duyệt</h3></div>
           <div class="card-body">
             ${selected ? (() => {
-              const isEscalatedReject = selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' && selected.trang_thai.startsWith('Chờ duyệt');
+              const isPending = selected.trang_thai.startsWith('Chờ duyệt');
+              const isEscalatedReject = selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' && isPending;
+              const isFullyScheduled = Number(selected.so_buoi_da_xep || 0) >= Number(selected.tong_so_buoi || 1);
+              const canApprove = isPending && !isEscalatedReject && isFullyScheduled;
+              const canReject = isPending;
+              const approveTitle = !isPending
+                ? 'Đơn này đã được xử lý trước đó'
+                : isEscalatedReject
+                  ? 'Đơn đã được nhân viên đề nghị từ chối nên không thể duyệt'
+                  : !isFullyScheduled
+                    ? `Nhân viên mới xếp ${selected.so_buoi_da_xep}/${selected.tong_so_buoi} buổi — cần xếp đủ lịch mới được duyệt`
+                    : '';
               return `
               ${isEscalatedReject ? `
                 <div class="alert-box invalid" style="margin-bottom: 12px;">
@@ -2529,7 +3125,12 @@
                   ${esc(selected.noi_dung_yeu_cau_sua || 'Đơn đăng ký vi phạm và chưa được giáo viên khắc phục.')}
                   <br/><small>Nút <strong>Duyệt lịch</strong> đã bị khóa — chỉ mở nút <strong>Từ chối</strong> để Trưởng trung tâm xác nhận từ chối đơn này.</small>
                 </div>
-              ` : ''}
+              ` : (isPending && !isFullyScheduled ? `
+                <div class="alert-box" style="margin-bottom: 12px; background:#fffbeb; border-color:#fcd34d; color:#92400e;">
+                  <strong>⏳ Chưa đủ điều kiện phê duyệt:</strong> Nhân viên mới xếp <strong>${selected.so_buoi_da_xep} / ${selected.tong_so_buoi}</strong> buổi.
+                  <br/><small>Nút <strong>Duyệt lịch</strong> sẽ tự mở khóa khi nhân viên xếp đủ lịch chi tiết cho bản đăng ký này.</small>
+                </div>
+              ` : '')}
               <div class="form-grid-2">
                 <div class="field"><label>Mã đăng ký</label><input class="input" value="${esc(selected.ma_dang_ky)}" readonly /></div>
                 <div class="field"><label>Giáo viên</label><input class="input" value="${esc(selected.giao_vien)}" readonly /></div>
@@ -2539,12 +3140,12 @@
                 <div class="field form-span-2"><label>Trạng thái</label><input class="input" value="${esc(selected.trang_thai)}" readonly /></div>
                 <div class="field form-span-2">
                   <label>Lý do từ chối (bắt buộc nếu từ chối)</label>
-                  <textarea class="textarea" id="duyet-lydo" rows="2" placeholder="Nhập lý do từ chối...">${esc(selected.ly_do_tu_choi || (selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' ? selected.noi_dung_yeu_cau_sua : ''))}</textarea>
+                  <textarea class="textarea" id="duyet-lydo" rows="2" placeholder="Nhập lý do từ chối..." ${!canReject ? 'readonly' : ''}>${esc(selected.ly_do_tu_choi || (selected.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI' ? selected.noi_dung_yeu_cau_sua : ''))}</textarea>
                 </div>
               </div>
               <div class="btn-row">
-                <button type="button" class="btn btn-success" id="duyet-approve-btn" ${isEscalatedReject ? 'disabled title="Đơn đã được nhân viên đề nghị từ chối nên không thể duyệt"' : ''}>Duyệt lịch</button>
-                <button type="button" class="btn btn-danger" id="duyet-reject-btn">Từ chối</button>
+                <button type="button" class="btn btn-success" id="duyet-approve-btn" ${!canApprove ? `disabled title="${esc(approveTitle)}"` : ''}>Duyệt lịch</button>
+                <button type="button" class="btn btn-danger" id="duyet-reject-btn" ${!canReject ? 'disabled title="Chỉ được từ chối đơn đang Chờ duyệt"' : ''}>Từ chối</button>
                 <button type="button" class="btn btn-primary" id="duyet-detail-btn">Xem lịch chi tiết đã xếp</button>
               </div>
             `;
@@ -2759,14 +3360,14 @@
           <div class="card-header"><h3>Danh Sách Nhân Viên (${list.length})</h3></div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Mã NV</th><th>Họ tên</th><th>Môn phụ trách</th><th>Ngày sinh</th><th>Giới tính</th><th>SĐT</th><th>Email</th></tr></thead>
+              <thead><tr><th>Mã NV</th><th>Họ tên</th><th>Phòng phụ trách</th><th>Ngày sinh</th><th>Giới tính</th><th>SĐT</th><th>Email</th></tr></thead>
               <tbody>
                 ${list.length === 0 ? '<tr><td colspan="7" class="empty-row">Không có dữ liệu.</td></tr>' :
                   list.map(n => `
                     <tr data-row-id="${esc(n.ma_nhan_vien)}" class="${selected?.ma_nhan_vien === n.ma_nhan_vien ? 'selected' : ''}">
                       <td><strong>${esc(n.ma_nhan_vien)}</strong></td>
                       <td>${esc(n.ho_ten)}</td>
-                      <td>${n.ten_mon_hoc_phu_trach ? `<span class="badge badge-info">${esc(n.ma_mon_hoc_phu_trach)} - ${esc(n.ten_mon_hoc_phu_trach)}</span>` : '<span class="badge">Chưa phân công</span>'}</td>
+                      <td>${n.ma_phong_phu_trach ? `<span class="badge badge-info">${esc(n.ma_phong_phu_trach)} - ${esc(n.ten_phong_phu_trach)}</span>` : '<span class="badge">Chưa phân công</span>'}</td>
                       <td>${esc(n.ngay_sinh)}</td>
                       <td>${esc(n.gioi_tinh)}</td>
                       <td>${esc(n.so_dien_thoai)}</td>
@@ -2798,10 +3399,10 @@
               <div class="field"><label>Số điện thoại (đúng 10 số)</label><input class="input" name="so_dien_thoai" inputmode="numeric" maxlength="10" pattern="[0-9]{10}" placeholder="Đúng 10 chữ số" value="${esc(selected?.so_dien_thoai || '')}" /></div>
               <div class="field"><label>Email</label><input class="input" name="email" value="${esc(selected?.email || '')}" /></div>
               <div class="field form-span-2">
-                <label>Môn học phụ trách (1 nhân viên / 1 môn)</label>
-                <select class="select" name="ma_mon_hoc_phu_trach">
+                <label>Phòng học phụ trách (1 nhân viên / 1 phòng)</label>
+                <select class="select" name="ma_phong_phu_trach">
                   <option value="">-- Chưa phân công --</option>
-                  ${state.snapshot.monHoc.map(m => `<option value="${esc(m.ma_mon_hoc)}" ${selected?.ma_mon_hoc_phu_trach === m.ma_mon_hoc ? 'selected' : ''}>${esc(m.ma_mon_hoc)} - ${esc(m.ten_mon_hoc)}</option>`).join('')}
+                  ${state.snapshot.phongThucHanh.map(p => `<option value="${esc(p.ma_phong)}" ${selected?.ma_phong_phu_trach === p.ma_phong ? 'selected' : ''}>${esc(p.ma_phong)} - ${esc(p.ten_phong)} (${p.suc_chua} máy)</option>`).join('')}
                 </select>
               </div>
               <div class="btn-row form-span-2">

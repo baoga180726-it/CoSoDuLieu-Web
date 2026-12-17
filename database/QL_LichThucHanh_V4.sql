@@ -65,19 +65,19 @@ GO
 
 IF OBJECT_ID(N'dbo.NhanVien', N'U') IS NULL
 CREATE TABLE dbo.NhanVien (
-    MaNhanVien        NVARCHAR(10) NOT NULL PRIMARY KEY,
-    HoTen             NVARCHAR(50) NOT NULL,
-    NgaySinh          DATE         NULL,
-    GioiTinh          NVARCHAR(5)  NULL,
-    SoDienThoai       NVARCHAR(15) NULL,
-    Email             NVARCHAR(50) NULL,
-    MaMonHocPhuTrach  NVARCHAR(10) NULL,
-    CONSTRAINT FK_NhanVien_MonHoc FOREIGN KEY (MaMonHocPhuTrach) REFERENCES dbo.MonHoc(MaMonHoc)
+    MaNhanVien      NVARCHAR(10) NOT NULL PRIMARY KEY,
+    HoTen           NVARCHAR(50) NOT NULL,
+    NgaySinh        DATE         NULL,
+    GioiTinh        NVARCHAR(5)  NULL,
+    SoDienThoai     NVARCHAR(15) NULL,
+    Email           NVARCHAR(50) NULL,
+    MaPhongPhuTrach NVARCHAR(10) NULL,
+    CONSTRAINT FK_NhanVien_Phong FOREIGN KEY (MaPhongPhuTrach) REFERENCES dbo.PhongThucHanh(MaPhong)
 );
 GO
 
-IF COL_LENGTH(N'dbo.NhanVien', N'MaMonHocPhuTrach') IS NULL
-    ALTER TABLE dbo.NhanVien ADD MaMonHocPhuTrach NVARCHAR(10) NULL;
+IF COL_LENGTH(N'dbo.NhanVien', N'MaPhongPhuTrach') IS NULL
+    ALTER TABLE dbo.NhanVien ADD MaPhongPhuTrach NVARCHAR(10) NULL;
 GO
 
 IF OBJECT_ID(N'dbo.TaiKhoan', N'U') IS NULL
@@ -115,11 +115,15 @@ CREATE TABLE dbo.BanDangKy (
     NoiDungYeuCauSua   NVARCHAR(500) NULL,
     MaGiaoVien         NVARCHAR(10)  NOT NULL,
     MaLop              NVARCHAR(10)  NOT NULL,
+    MaLopGhep          NVARCHAR(10)  NULL,
     MaMonHoc           NVARCHAR(10)  NOT NULL,
+    MaPhongMongMuon    NVARCHAR(10)  NULL,
     MaTaiKhoanDuyet    NVARCHAR(20)  NULL,
     CONSTRAINT FK_BanDangKy_GiaoVien FOREIGN KEY (MaGiaoVien)      REFERENCES dbo.GiaoVien(MaGiaoVien),
     CONSTRAINT FK_BanDangKy_LopHoc   FOREIGN KEY (MaLop)           REFERENCES dbo.LopHoc(MaLop),
+    CONSTRAINT FK_BanDangKy_LopGhep  FOREIGN KEY (MaLopGhep)       REFERENCES dbo.LopHoc(MaLop),
     CONSTRAINT FK_BanDangKy_MonHoc   FOREIGN KEY (MaMonHoc)        REFERENCES dbo.MonHoc(MaMonHoc),
+    CONSTRAINT FK_BanDangKy_PhongMM  FOREIGN KEY (MaPhongMongMuon) REFERENCES dbo.PhongThucHanh(MaPhong),
     CONSTRAINT FK_BanDangKy_TaiKhoan FOREIGN KEY (MaTaiKhoanDuyet) REFERENCES dbo.TaiKhoan(MaTaiKhoan)
 );
 GO
@@ -131,7 +135,13 @@ IF COL_LENGTH(N'dbo.BanDangKy', N'TruongLoi') IS NULL
 IF COL_LENGTH(N'dbo.BanDangKy', N'NoiDungYeuCauSua') IS NULL
     ALTER TABLE dbo.BanDangKy ADD NoiDungYeuCauSua NVARCHAR(500) NULL;
 IF COL_LENGTH(N'dbo.BanDangKy', N'DanhSachThu') IS NULL
-    ALTER TABLE dbo.BanDangKy ADD DanhSachThu NVARCHAR(50) NULL;
+    ALTER TABLE dbo.BanDangKy ADD DanhSachThu NVARCHAR(200) NULL;
+ELSE
+    ALTER TABLE dbo.BanDangKy ALTER COLUMN DanhSachThu NVARCHAR(200) NULL;
+IF COL_LENGTH(N'dbo.BanDangKy', N'MaLopGhep') IS NULL
+    ALTER TABLE dbo.BanDangKy ADD MaLopGhep NVARCHAR(10) NULL;
+IF COL_LENGTH(N'dbo.BanDangKy', N'MaPhongMongMuon') IS NULL
+    ALTER TABLE dbo.BanDangKy ADD MaPhongMongMuon NVARCHAR(10) NULL;
 GO
 
 IF OBJECT_ID(N'dbo.LichPhongThucHanh', N'U') IS NULL
@@ -215,11 +225,12 @@ GO
 IF NOT EXISTS (SELECT 1 FROM dbo.LopHoc)
 BEGIN
     INSERT INTO dbo.LopHoc (MaLop, TenLop, QuanSo, LopTruong, SoDienThoai) VALUES
-    (N'L001', N'CNTT-K40A', 38, N'Trần Văn Bình',   N'0912340001'),
-    (N'L002', N'CNTT-K40B', 36, N'Lê Thị Chi',      N'0912340002'),
-    (N'L003', N'ATTT-K40',  32, N'Phạm Minh Đức',   N'0912340003'),
-    (N'L004', N'HTTT-K41',  42, N'Nguyễn Hải Đăng', N'0912340004'),
-    (N'L005', N'KTPM-K41',  45, N'Hoàng Anh Tuấn',  N'0912340005');
+    (N'L001', N'CNTT1',  24, N'Trần Văn Bình',   N'0912340001'),
+    (N'L002', N'CNTT2',  24, N'Lê Thị Chi',      N'0912340002'),
+    (N'L003', N'TTNT',   15, N'Phạm Minh Đức',   N'0912340003'),
+    (N'L004', N'TBBKNL', 10, N'Nguyễn Hải Đăng', N'0912340004'),
+    (N'L005', N'BDATTT',  8, N'Hoàng Anh Tuấn',  N'0912340005'),
+    (N'L006', N'TKCTTL',  8, N'Vũ Minh Khôi',    N'0912340006');
 END
 GO
 
@@ -231,7 +242,8 @@ BEGIN
     (N'PH03', N'Phòng máy P.401', N'Tòa A2 - Tầng 4', 50, 1),
     (N'PH04', N'Phòng máy P.402', N'Tòa A2 - Tầng 4', 35, 0),
     (N'PH05', N'Phòng Lab Mạng',  N'Tòa H3 - Tầng 5', 40, 1),
-    (N'PH06', N'Phòng Lab AI',    N'Tòa H1 - Tầng 2', 48, 1);
+    (N'PH06', N'Phòng Lab AI',    N'Tòa H1 - Tầng 2', 48, 1),
+    (N'PH07', N'Phòng máy P.205', N'Tòa H1 - Tầng 2', 25, 1);
 END
 GO
 
@@ -258,20 +270,14 @@ GO
 
 IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien)
 BEGIN
-    INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email, MaMonHocPhuTrach) VALUES
-    (N'NV001', N'Nguyễn Văn An',     '1985-12-03', N'Nam', N'0912345001', N'nv1@mta.edu.vn',  N'MH01'),
-    (N'NV002', N'Lê Thị Bình',       '1992-07-21', N'Nữ',  N'0912345002', N'nv2@mta.edu.vn',  N'MH07'),
-    (N'NV003', N'Hoàng Mạnh Cường',  '1990-09-15', N'Nam', N'0912345003', N'nv3@mta.edu.vn',  N'MH03'),
-    (N'NV004', N'Trần Thùy Dung',    '1994-11-09', N'Nữ',  N'0912345004', N'nv4@mta.edu.vn',  N'MH11'),
-    (N'NV005', N'Phạm Đức Duy',      '1989-02-18', N'Nam', N'0912345005', N'nv5@mta.edu.vn',  N'MH02'),
-    (N'NV006', N'Võ Minh Hải',       '1991-06-12', N'Nam', N'0912345006', N'nv6@mta.edu.vn',  N'MH04'),
-    (N'NV007', N'Bùi Thu Hiền',      '1995-04-25', N'Nữ',  N'0912345007', N'nv7@mta.edu.vn',  N'MH09'),
-    (N'NV008', N'Đinh Quang Khải',   '1988-10-06', N'Nam', N'0912345008', N'nv8@mta.edu.vn',  N'MH05'),
-    (N'NV009', N'Mai Phương Linh',   '1996-01-14', N'Nữ',  N'0912345009', N'nv9@mta.edu.vn',  N'MH12'),
-    (N'NV010', N'Nguyễn Thành Long', '1993-08-29', N'Nam', N'0912345010', N'nv10@mta.edu.vn', N'MH06'),
-    (N'NV011', N'Đỗ Minh Quân',      '1991-05-14', N'Nam', N'0912345011', N'nv11@mta.edu.vn', N'MH08'),
-    (N'NV012', N'Trương Thu Trang',  '1995-03-08', N'Nữ',  N'0912345012', N'nv12@mta.edu.vn', N'MH10'),
-    (N'NV013', N'Phan Quang Vinh',   '1992-11-22', N'Nam', N'0912345013', N'nv13@mta.edu.vn', N'MH13');
+    INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email, MaPhongPhuTrach) VALUES
+    (N'NV001', N'Nguyễn Văn An',     '1985-12-03', N'Nam', N'0912345001', N'nv1@mta.edu.vn', N'PH01'),
+    (N'NV002', N'Lê Thị Bình',       '1992-07-21', N'Nữ',  N'0912345002', N'nv2@mta.edu.vn', N'PH02'),
+    (N'NV003', N'Hoàng Mạnh Cường',  '1990-09-15', N'Nam', N'0912345003', N'nv3@mta.edu.vn', N'PH03'),
+    (N'NV004', N'Trần Thùy Dung',    '1994-11-09', N'Nữ',  N'0912345004', N'nv4@mta.edu.vn', N'PH04'),
+    (N'NV005', N'Phạm Đức Duy',      '1989-02-18', N'Nam', N'0912345005', N'nv5@mta.edu.vn', N'PH05'),
+    (N'NV006', N'Võ Minh Hải',       '1991-06-12', N'Nam', N'0912345006', N'nv6@mta.edu.vn', N'PH06'),
+    (N'NV007', N'Bùi Thu Hiền',      '1995-04-25', N'Nữ',  N'0912345007', N'nv7@mta.edu.vn', N'PH07');
 END
 GO
 
@@ -300,13 +306,7 @@ BEGIN
     (N'TK019', N'nv4',   N'nv4',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV004'),
     (N'TK020', N'nv5',   N'nv5',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV005'),
     (N'TK021', N'nv6',   N'nv6',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV006'),
-    (N'TK022', N'nv7',   N'nv7',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV007'),
-    (N'TK023', N'nv8',   N'nv8',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV008'),
-    (N'TK024', N'nv9',   N'nv9',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV009'),
-    (N'TK025', N'nv10',  N'nv10', N'NhanVien',       '2024-12-10', 1, NULL, N'NV010'),
-    (N'TK026', N'nv11',  N'nv11', N'NhanVien',       '2024-12-10', 1, NULL, N'NV011'),
-    (N'TK027', N'nv12',  N'nv12', N'NhanVien',       '2024-12-10', 1, NULL, N'NV012'),
-    (N'TK028', N'nv13',  N'nv13', N'NhanVien',       '2024-12-10', 1, NULL, N'NV013');
+    (N'TK022', N'nv7',   N'nv7',  N'NhanVien',       '2024-12-10', 1, NULL, N'NV007');
 END
 GO
 
@@ -414,12 +414,13 @@ BEGIN
     SELECT TOP 1
         l.MaLichPhong,
         l.MaDangKy,
-        lh.TenLop,
+        CASE WHEN lh2.TenLop IS NOT NULL THEN CONCAT(lh.TenLop, N' + ', lh2.TenLop) ELSE lh.TenLop END AS TenLop,
         l.TietBatDau,
         l.TietKetThuc
     FROM dbo.LichPhongThucHanh l
     JOIN dbo.BanDangKy b ON l.MaDangKy = b.MaDangKy
     JOIN dbo.LopHoc lh   ON b.MaLop    = lh.MaLop
+    LEFT JOIN dbo.LopHoc lh2 ON b.MaLopGhep = lh2.MaLop
     WHERE l.MaPhong = @MaPhong
       AND l.Ngay = @Ngay
       AND l.TrangThai <> 2
@@ -445,6 +446,19 @@ BEGIN
         TruongLoi        = NULL,
         NoiDungYeuCauSua = NULL
     WHERE MaDangKy = @MaDangKy;
+
+    -- Tự động giải phóng các buổi Chưa diễn ra (0) sang Hủy / Dời (2) khi đơn bị Từ chối hoặc Hủy
+    IF @TrangThai IN (2, 3)
+    BEGIN
+        UPDATE dbo.LichPhongThucHanh
+        SET TrangThai = 2,
+            GhiChu    = CASE
+                            WHEN ISNULL(GhiChu, N'') = N'' THEN
+                                CASE WHEN @TrangThai = 2 THEN N'Tự động hủy do bản đăng ký bị từ chối' ELSE N'Tự động hủy do giáo viên hủy bản đăng ký' END
+                            ELSE GhiChu
+                        END
+        WHERE MaDangKy = @MaDangKy AND TrangThai = 0;
+    END
 END
 GO
 

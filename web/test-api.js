@@ -44,8 +44,8 @@ async function run() {
     const boot = await req('/api/bootstrap');
     assert.equal(boot.status, 200);
     assert.equal(boot.json.data.giaoVien.length, 15);
-    assert.equal(boot.json.data.nhanVien.length, 13);
-    assert.equal(boot.json.data.taiKhoan.length, 29);
+    assert.equal(boot.json.data.nhanVien.length, 7);
+    assert.equal(boot.json.data.taiKhoan.length, 23);
 
     // 3. Login with gv1..gv15, nv1..nv10, admin
     const loginGV15 = await req('/api/login', {

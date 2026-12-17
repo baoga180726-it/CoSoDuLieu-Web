@@ -96,10 +96,64 @@ function parseWeekdayList(input) {
     : String(input || '').split(/[,;|]+/);
   const set = new Set();
   for (const raw of arr) {
-    const s = String(raw || '').trim();
+    const s = String(raw || '').trim().replace(/\s*\([^)]*\)\s*$/, '').trim();
     if (Object.prototype.hasOwnProperty.call(WEEKDAY_MAP, s)) set.add(s);
   }
   return WEEKDAY_ORDER.filter(w => set.has(w));
+}
+
+function normalizeShiftCode(val, fallback = 'SANG') {
+  const s = String(val || '').trim().toLowerCase();
+  if (s.includes('chiều') || s.includes('chieu')) return 'CHIEU';
+  if (s.includes('sáng') || s.includes('sang')) return 'SANG';
+  return fallback;
+}
+
+function parseWeekdayShiftSlots(input, fallbackShift = 'SANG') {
+  const slots = [];
+  const seen = new Set();
+  const pushSlot = (thuRaw, caRaw) => {
+    const thu = String(thuRaw || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(WEEKDAY_MAP, thu)) return;
+    const ca = normalizeShiftCode(caRaw, fallbackShift);
+    const key = `${thu}|${ca}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      slots.push({ thu, ca });
+    }
+  };
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (item && typeof item === 'object') {
+        pushSlot(item.thu, item.ca);
+      } else {
+        const str = String(item || '').trim();
+        const m = /^(Thứ\s*[2-7]|Chủ nhật)\s*(?:\(([^)]+)\))?$/i.exec(str);
+        if (m) pushSlot(m[1].replace(/\s+/g, ' '), m[2] || fallbackShift);
+      }
+    }
+  } else {
+    const parts = String(input || '').split(/[,;|]+/);
+    for (const raw of parts) {
+      const str = raw.trim();
+      if (!str) continue;
+      const m = /^(Thứ\s*[2-7]|Chủ nhật)\s*(?:\(([^)]+)\))?$/i.exec(str);
+      if (m) pushSlot(m[1].replace(/\s+/g, ' '), m[2] || fallbackShift);
+    }
+  }
+  const orderIndex = (thu) => {
+    const i = WEEKDAY_ORDER.indexOf(thu);
+    return i === -1 ? 99 : i;
+  };
+  return slots.sort((a, b) => {
+    const d = orderIndex(a.thu) - orderIndex(b.thu);
+    if (d !== 0) return d;
+    return (a.ca === 'SANG' ? 0 : 1) - (b.ca === 'SANG' ? 0 : 1);
+  });
+}
+
+function formatWeekdayShiftSlots(slots) {
+  return slots.map(s => `${s.thu} (${s.ca === 'CHIEU' ? 'Chiều' : 'Sáng'})`).join(', ');
 }
 
 function assertValidPhone10(phone, label = 'Số điện thoại') {
@@ -112,36 +166,38 @@ function assertValidPhone10(phone, label = 'Số điện thoại') {
   return cleaned;
 }
 
-function countSessionsInRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan) {
+function countSessionsInRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, fallbackShift = 'SANG') {
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start || !end || end.getTime() < start.getTime()) return 0;
-  const list = parseWeekdayList(thuTrongTuan);
-  if (list.length === 0) return 0;
-  const dowSet = new Set(list.map(w => WEEKDAY_MAP[w]));
+  const slots = parseWeekdayShiftSlots(thuTrongTuan, fallbackShift);
+  if (slots.length === 0) return 0;
   const cursor = new Date(start.getTime());
   let count = 0;
   while (cursor.getTime() <= end.getTime() && count < 120) {
-    if (dowSet.has(cursor.getDay())) count++;
+    const dow = cursor.getDay();
+    for (const sl of slots) {
+      if (WEEKDAY_MAP[sl.thu] === dow) count++;
+    }
     cursor.setDate(cursor.getDate() + 1);
   }
   return count;
 }
 
-function validateScheduleRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tongSoBuoi) {
+function validateScheduleRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tongSoBuoi, fallbackShift = 'SANG') {
   const start = parseDateFlexible(ngayBatDauStr);
   const end = parseDateFlexible(ngayKetThucStr);
   if (!start || !end || start.getTime() > end.getTime()) return;
-  const list = parseWeekdayList(thuTrongTuan);
-  if (list.length === 0) {
-    const e = new Error('Vui lòng chọn ít nhất 1 Thứ trong tuần hợp lệ!');
+  const slots = parseWeekdayShiftSlots(thuTrongTuan, fallbackShift);
+  if (slots.length === 0) {
+    const e = new Error('Vui lòng chọn ít nhất 1 Thứ – Ca học hợp lệ!');
     e.statusCode = 400;
     throw e;
   }
-  const label = list.join(', ');
-  const maxBuoi = countSessionsInRange(start, end, list);
+  const label = formatWeekdayShiftSlots(slots);
+  const maxBuoi = countSessionsInRange(start, end, slots, fallbackShift);
   if (maxBuoi <= 0) {
-    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày nào thuộc (${label}). Vui lòng chọn lại Thứ trong tuần phù hợp!`);
+    const e = new Error(`Trong khoảng ${formatDateVN(start)} – ${formatDateVN(end)} không có ngày nào thuộc (${label}). Vui lòng chọn lại Thứ/Ca phù hợp!`);
     e.statusCode = 400;
     throw e;
   }
@@ -151,6 +207,34 @@ function validateScheduleRange(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tong
     e.statusCode = 400;
     throw e;
   }
+}
+
+function generateCandidateSessionSlots(ngayBatDauStr, ngayKetThucStr, slotConfigs, tongSoBuoi) {
+  const start = parseDateFlexible(ngayBatDauStr);
+  const end = parseDateFlexible(ngayKetThucStr);
+  if (!start || !Array.isArray(slotConfigs) || slotConfigs.length === 0) return [];
+  const limitCount = Math.max(1, Number(tongSoBuoi) || 1);
+  const sessions = [];
+  const cursor = new Date(start.getTime());
+  const maxSpanDays = end ? Math.min(400, Math.floor((end.getTime() - start.getTime()) / 86400000) + 1) : 210;
+  for (let i = 0; i < maxSpanDays && sessions.length < limitCount && sessions.length < 120; i++) {
+    if (end && cursor.getTime() > end.getTime()) break;
+    const dow = cursor.getDay();
+    for (const sc of slotConfigs) {
+      if (sessions.length >= limitCount || sessions.length >= 120) break;
+      if (WEEKDAY_MAP[sc.thu] === dow) {
+        sessions.push({
+          date: new Date(cursor.getTime()),
+          thu: sc.thu,
+          ca: sc.ca,
+          tiet_bat_dau: Number(sc.tiet_bat_dau),
+          tiet_ket_thuc: Number(sc.tiet_ket_thuc)
+        });
+      }
+    }
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return sessions;
 }
 
 function generateCandidateDates(ngayBatDauStr, ngayKetThucStr, thuTrongTuan, tongSoBuoi) {
@@ -220,9 +304,15 @@ async function createSqlServerStore() {
     IF COL_LENGTH(N'dbo.BanDangKy', N'NoiDungYeuCauSua') IS NULL
       ALTER TABLE dbo.BanDangKy ADD NoiDungYeuCauSua NVARCHAR(500) NULL;
     IF COL_LENGTH(N'dbo.BanDangKy', N'DanhSachThu') IS NULL
-      ALTER TABLE dbo.BanDangKy ADD DanhSachThu NVARCHAR(50) NULL;
-    IF COL_LENGTH(N'dbo.NhanVien', N'MaMonHocPhuTrach') IS NULL
-      ALTER TABLE dbo.NhanVien ADD MaMonHocPhuTrach NVARCHAR(10) NULL;
+      ALTER TABLE dbo.BanDangKy ADD DanhSachThu NVARCHAR(200) NULL;
+    ELSE IF COL_LENGTH(N'dbo.BanDangKy', N'DanhSachThu') < 400
+      ALTER TABLE dbo.BanDangKy ALTER COLUMN DanhSachThu NVARCHAR(200) NULL;
+    IF COL_LENGTH(N'dbo.BanDangKy', N'MaLopGhep') IS NULL
+      ALTER TABLE dbo.BanDangKy ADD MaLopGhep NVARCHAR(10) NULL;
+    IF COL_LENGTH(N'dbo.BanDangKy', N'MaPhongMongMuon') IS NULL
+      ALTER TABLE dbo.BanDangKy ADD MaPhongMongMuon NVARCHAR(10) NULL;
+    IF COL_LENGTH(N'dbo.NhanVien', N'MaPhongPhuTrach') IS NULL
+      ALTER TABLE dbo.NhanVien ADD MaPhongPhuTrach NVARCHAR(10) NULL;
   `);
 
   // Auto-sync 7 CRUD SPs from database/07_SP_QuanLy_DanhMuc.sql if missing or outdated
@@ -235,10 +325,10 @@ async function createSqlServerStore() {
       OBJECT_ID(N'dbo.sp_QuanLyMonHoc', N'P') AS p5,
       OBJECT_ID(N'dbo.sp_QuanLyBoMon', N'P') AS p6,
       OBJECT_ID(N'dbo.sp_QuanLyLopHoc', N'P') AS p7,
-      (SELECT COUNT(*) FROM sys.parameters WHERE object_id = OBJECT_ID(N'dbo.sp_QuanLyNhanVien', N'P') AND name = N'@MaMonHocPhuTrach') AS hasMhParam
+      (SELECT COUNT(*) FROM sys.parameters WHERE object_id = OBJECT_ID(N'dbo.sp_QuanLyNhanVien', N'P') AND name = N'@MaPhongPhuTrach') AS hasPhParam
   `);
   const spRow = spCheck.recordset[0] || {};
-  if (!spRow.p1 || !spRow.p2 || !spRow.p3 || !spRow.p4 || !spRow.p5 || !spRow.p6 || !spRow.p7 || !spRow.hasMhParam) {
+  if (!spRow.p1 || !spRow.p2 || !spRow.p3 || !spRow.p4 || !spRow.p5 || !spRow.p6 || !spRow.p7 || !spRow.hasPhParam) {
     const spFile = path.join(__dirname, '..', 'database', '07_SP_QuanLy_DanhMuc.sql');
     if (fs.existsSync(spFile)) {
       const spSql = fs.readFileSync(spFile, 'utf8');
@@ -250,51 +340,55 @@ async function createSqlServerStore() {
     }
   }
 
-  // Auto-ensure 3 extra staff (NV011..NV013), their accounts (nv11..nv13), and 1-to-1 subject mapping if not yet initialized
+  // Auto-ensure PH07 and 1-to-1 room assignment for NV001..NV007 if not yet initialized
   await pool.request().query(`
-    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNhanVien = N'NV011')
-      INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES (N'NV011', N'Đỗ Minh Quân', '1991-05-14', N'Nam', N'0912345011', N'nv11@mta.edu.vn');
-    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNhanVien = N'NV012')
-      INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES (N'NV012', N'Trương Thu Trang', '1995-03-08', N'Nữ', N'0912345012', N'nv12@mta.edu.vn');
-    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaNhanVien = N'NV013')
-      INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email) VALUES (N'NV013', N'Phan Quang Vinh', '1992-11-22', N'Nam', N'0912345013', N'nv13@mta.edu.vn');
+    IF NOT EXISTS (SELECT 1 FROM dbo.PhongThucHanh WHERE MaPhong = N'PH07')
+      INSERT INTO dbo.PhongThucHanh (MaPhong, TenPhong, ViTri, SucChua, TrangThai)
+      VALUES (N'PH07', N'Phòng máy P.205', N'Tòa H1 - Tầng 2', 25, 1);
 
-    IF NOT EXISTS (SELECT 1 FROM dbo.TaiKhoan WHERE TenDangNhap = N'nv11')
-      INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (N'TK026', N'nv11', N'nv11', N'NhanVien', GETDATE(), 1, NULL, N'NV011');
-    IF NOT EXISTS (SELECT 1 FROM dbo.TaiKhoan WHERE TenDangNhap = N'nv12')
-      INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (N'TK027', N'nv12', N'nv12', N'NhanVien', GETDATE(), 1, NULL, N'NV012');
-    IF NOT EXISTS (SELECT 1 FROM dbo.TaiKhoan WHERE TenDangNhap = N'nv13')
-      INSERT INTO dbo.TaiKhoan (MaTaiKhoan, TenDangNhap, MatKhau, VaiTro, NgayTao, TrangThai, MaGiaoVien, MaNhanVien) VALUES (N'TK028', N'nv13', N'nv13', N'NhanVien', GETDATE(), 1, NULL, N'NV013');
-
-    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaMonHocPhuTrach IS NOT NULL)
+    IF NOT EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaPhongPhuTrach IS NOT NULL)
     BEGIN
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH01' WHERE MaNhanVien = N'NV001';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH07' WHERE MaNhanVien = N'NV002';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH03' WHERE MaNhanVien = N'NV003';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH11' WHERE MaNhanVien = N'NV004';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH02' WHERE MaNhanVien = N'NV005';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH04' WHERE MaNhanVien = N'NV006';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH09' WHERE MaNhanVien = N'NV007';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH05' WHERE MaNhanVien = N'NV008';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH12' WHERE MaNhanVien = N'NV009';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH06' WHERE MaNhanVien = N'NV010';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH08' WHERE MaNhanVien = N'NV011';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH10' WHERE MaNhanVien = N'NV012';
-      UPDATE dbo.NhanVien SET MaMonHocPhuTrach = N'MH13' WHERE MaNhanVien = N'NV013';
+      UPDATE dbo.NhanVien SET MaPhongPhuTrach = N'PH01' WHERE MaNhanVien = N'NV001';
+      UPDATE dbo.NhanVien SET MaPhongPhuTrach = N'PH02' WHERE MaNhanVien = N'NV002';
+      UPDATE dbo.NhanVien SET MaPhongPhuTrach = N'PH03' WHERE MaNhanVien = N'NV003';
+      UPDATE dbo.NhanVien SET MaPhongPhuTrach = N'PH04' WHERE MaNhanVien = N'NV004';
+      UPDATE dbo.NhanVien SET MaPhongPhuTrach = N'PH05' WHERE MaNhanVien = N'NV005';
+      UPDATE dbo.NhanVien SET MaPhongPhuTrach = N'PH06' WHERE MaNhanVien = N'NV006';
+      UPDATE dbo.NhanVien SET MaPhongPhuTrach = N'PH07' WHERE MaNhanVien = N'NV007';
+    END
+  `);
 
-      SET CONTEXT_INFO 0x01;
-      UPDATE l
-      SET l.MaNhanVien = nv.MaNhanVien
-      FROM dbo.LichPhongThucHanh l
-      JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
-      JOIN dbo.NhanVien nv ON nv.MaMonHocPhuTrach = b.MaMonHoc;
+  // Auto-upgrade sp_DuyetBanDangKy so rejecting/cancelling releases any upcoming room sessions
+  await pool.request().query(`
+    CREATE OR ALTER PROCEDURE dbo.sp_DuyetBanDangKy
+      @MaDangKy        NVARCHAR(15),
+      @TrangThai       TINYINT,
+      @MaTaiKhoanDuyet NVARCHAR(20) = NULL,
+      @LyDoTuChoi      NVARCHAR(200) = NULL
+    AS
+    BEGIN
+      SET NOCOUNT ON;
+      UPDATE dbo.BanDangKy
+      SET TrangThai        = @TrangThai,
+          NgayDuyet        = CASE WHEN @TrangThai IN (1, 2) THEN GETDATE() ELSE NgayDuyet END,
+          LyDoTuChoi       = CASE WHEN @TrangThai = 2 THEN @LyDoTuChoi ELSE NULL END,
+          MaTaiKhoanDuyet  = COALESCE(@MaTaiKhoanDuyet, MaTaiKhoanDuyet),
+          TrangThaiXuLy    = N'DA_XU_LY',
+          TruongLoi        = NULL,
+          NoiDungYeuCauSua = NULL
+      WHERE MaDangKy = @MaDangKy;
 
-      UPDATE dbo.LichPhongThucHanh
-      SET TrangThai = 1
-      WHERE Ngay < CAST(GETDATE() AS DATE)
-        AND TrangThai = 0
-        AND MaLichPhong <> N'LP005';
-      SET CONTEXT_INFO 0x0;
+      IF @TrangThai IN (2, 3)
+      BEGIN
+        UPDATE dbo.LichPhongThucHanh
+        SET TrangThai = 2,
+            GhiChu    = CASE
+                          WHEN ISNULL(GhiChu, N'') = N'' THEN
+                            CASE WHEN @TrangThai = 2 THEN N'Tự động hủy do bản đăng ký bị từ chối' ELSE N'Tự động hủy do giáo viên hủy bản đăng ký' END
+                          ELSE GhiChu
+                        END
+        WHERE MaDangKy = @MaDangKy AND TrangThai = 0;
+      END
     END
   `);
 
@@ -359,8 +453,8 @@ async function createSqlServerStore() {
       const r = await pool.request()
         .input('id', sql.NVarChar(10), tk.ma_nhan_vien)
         .query(`
-          SELECT n.*, COALESCE(m.TenMonHoc, N'') AS TenMonHocPhuTrach
-          FROM dbo.NhanVien n LEFT JOIN dbo.MonHoc m ON n.MaMonHocPhuTrach = m.MaMonHoc
+          SELECT n.*, COALESCE(p.TenPhong, N'') AS TenPhongPhuTrach
+          FROM dbo.NhanVien n LEFT JOIN dbo.PhongThucHanh p ON n.MaPhongPhuTrach = p.MaPhong
           WHERE n.MaNhanVien = @id
         `);
       const nv = r.recordset[0];
@@ -373,8 +467,8 @@ async function createSqlServerStore() {
           gioi_tinh: nv.GioiTinh || 'Nam',
           so_dien_thoai: nv.SoDienThoai || '',
           email: nv.Email || '',
-          ma_mon_hoc_phu_trach: nv.MaMonHocPhuTrach || '',
-          ten_mon_hoc_phu_trach: nv.TenMonHocPhuTrach || ''
+          ma_phong_phu_trach: nv.MaPhongPhuTrach || '',
+          ten_phong_phu_trach: nv.TenPhongPhuTrach || ''
         };
       }
     } else {
@@ -409,26 +503,37 @@ async function createSqlServerStore() {
         ORDER BY g.MaGiaoVien
       `),
       pool.request().query(`
-        SELECT n.*, COALESCE(m.TenMonHoc, N'') AS TenMonHocPhuTrach
-        FROM dbo.NhanVien n LEFT JOIN dbo.MonHoc m ON n.MaMonHocPhuTrach = m.MaMonHoc
+        SELECT n.*, COALESCE(p.TenPhong, N'') AS TenPhongPhuTrach
+        FROM dbo.NhanVien n LEFT JOIN dbo.PhongThucHanh p ON n.MaPhongPhuTrach = p.MaPhong
         ORDER BY n.MaNhanVien
       `),
       pool.request().query('SELECT MaTaiKhoan, TenDangNhap, VaiTro, MaNhanVien, MaGiaoVien, NgayTao, TrangThai FROM dbo.TaiKhoan ORDER BY MaTaiKhoan'),
       pool.request().query(`
-        SELECT b.*, gv.HoTen AS TenGiaoVien, lh.TenLop, lh.QuanSo, mh.TenMonHoc,
+        SELECT b.*, gv.HoTen AS TenGiaoVien,
+               lh.TenLop, lh.QuanSo,
+               lh2.TenLop AS TenLopGhep, ISNULL(lh2.QuanSo, 0) AS QuanSoGhep,
+               mh.TenMonHoc,
+               COALESCE(pm.TenPhong, N'') AS TenPhongMongMuon,
+               nvpm.MaNhanVien AS MaNVPhongMM, COALESCE(nvpm.HoTen, N'') AS TenNVPhongMM,
                (SELECT COUNT(*) FROM dbo.LichPhongThucHanh l WHERE l.MaDangKy = b.MaDangKy AND l.TrangThai <> 2) AS SoBuoiDaXep,
                (SELECT ISNULL(SUM(l.TongThoiGian), 0) FROM dbo.LichPhongThucHanh l WHERE l.MaDangKy = b.MaDangKy AND l.TrangThai = 0) AS SoTietConLai
         FROM dbo.BanDangKy b
         JOIN dbo.GiaoVien gv ON b.MaGiaoVien = gv.MaGiaoVien
         JOIN dbo.LopHoc lh   ON b.MaLop      = lh.MaLop
+        LEFT JOIN dbo.LopHoc lh2 ON b.MaLopGhep = lh2.MaLop
         JOIN dbo.MonHoc mh   ON b.MaMonHoc   = mh.MaMonHoc
+        LEFT JOIN dbo.PhongThucHanh pm ON b.MaPhongMongMuon = pm.MaPhong
+        LEFT JOIN dbo.NhanVien nvpm ON nvpm.MaPhongPhuTrach = b.MaPhongMongMuon
         ORDER BY b.MaDangKy DESC
       `),
       pool.request().query(`
-        SELECT l.*, b.NamHoc, b.HocKy, lh.TenLop, mh.TenMonHoc, gv.HoTen AS TenGiaoVien, nv.HoTen AS TenNhanVien
+        SELECT l.*, b.NamHoc, b.HocKy,
+               CASE WHEN lh2.TenLop IS NOT NULL THEN CONCAT(lh.TenLop, N' + ', lh2.TenLop) ELSE lh.TenLop END AS TenLop,
+               mh.TenMonHoc, gv.HoTen AS TenGiaoVien, nv.HoTen AS TenNhanVien
         FROM dbo.LichPhongThucHanh l
         JOIN dbo.BanDangKy b ON l.MaDangKy   = b.MaDangKy
         JOIN dbo.LopHoc lh   ON b.MaLop      = lh.MaLop
+        LEFT JOIN dbo.LopHoc lh2 ON b.MaLopGhep = lh2.MaLop
         JOIN dbo.MonHoc mh   ON b.MaMonHoc   = mh.MaMonHoc
         JOIN dbo.GiaoVien gv ON b.MaGiaoVien = gv.MaGiaoVien
         JOIN dbo.NhanVien nv ON l.MaNhanVien = nv.MaNhanVien
@@ -456,11 +561,16 @@ async function createSqlServerStore() {
       nam_hoc: r.NamHoc,
       hoc_ky: r.HocKy,
       giao_vien: r.TenGiaoVien,
-      ten_lop: r.TenLop,
-      quan_so: r.QuanSo,
+      ten_lop: r.TenLopGhep ? `${r.TenLop} + ${r.TenLopGhep}` : r.TenLop,
+      danh_sach_lop: r.TenLopGhep ? [r.TenLop, r.TenLopGhep] : [r.TenLop],
+      quan_so: Number(r.QuanSo || 0) + Number(r.QuanSoGhep || 0),
       ten_mon_hoc: r.TenMonHoc,
+      ma_phong_mong_muon: r.MaPhongMongMuon || '',
+      ten_phong_mong_muon: r.TenPhongMongMuon || '',
+      nhan_vien_phong_mong_muon: r.MaNVPhongMM ? `${r.MaNVPhongMM} - ${r.TenNVPhongMM}` : '',
       thu_trong_tuan: (r.DanhSachThu && String(r.DanhSachThu).trim()) ? String(r.DanhSachThu).trim() : (INT_TO_THU[r.ThuTrongTuan] || `Thứ ${r.ThuTrongTuan}`),
       tiet_mong_muon: `${r.TietBatDauMongMuon} - ${r.TietKetThucMongMuon}`,
+      ca_hoc: Number(r.TietBatDauMongMuon) <= 6 ? 'SANG' : 'CHIEU',
       ngay_bat_dau: formatDateVN(r.NgayBatDau),
       ngay_ket_thuc: formatDateVN(r.NgayKetThuc),
       tong_so_buoi: r.TongSoBuoi,
@@ -523,9 +633,10 @@ async function createSqlServerStore() {
         notifications.push({
           type: 'info',
           roles: ['NhanVien'],
+          maPhong: r.ma_phong_mong_muon || '',
           targetMenu: 'xep-lich',
           targetId: r.ma_dang_ky,
-          text: `Giáo viên ${r.giao_vien} đã sửa và gửi lại đơn ${r.ma_dang_ky} để kiểm tra xung đột.`
+          text: `Giáo viên ${r.giao_vien} đã sửa và gửi lại đơn ${r.ma_dang_ky} (${r.ma_phong_mong_muon || 'phòng'}) để kiểm tra xung đột.`
         });
       } else if (r.trang_thai_xu_ly === 'CHO_ADMIN_TU_CHOI') {
         notifications.push({
@@ -538,8 +649,18 @@ async function createSqlServerStore() {
       }
     }
     if (resetCount > 0) notifications.push({ type: 'warning', roles: ['TruongTrungTam'], targetMenu: 'ql-tai-khoan', text: `Có ${resetCount} yêu cầu cấp lại mật khẩu đang chờ Trưởng trung tâm xử lý (xem mục Quản Lý Tài Khoản).` });
-    if (pendingCount > 0) notifications.push({ type: 'warning', roles: ['TruongTrungTam', 'NhanVien'], text: `Có ${pendingCount} bản đăng ký đang chờ xử lý / duyệt.` });
-    maintRooms.forEach(r => notifications.push({ type: 'danger', text: `${r.ten_phong} (${r.ma_phong}) đang ở trạng thái bảo trì.` }));
+    if (pendingCount > 0) {
+      notifications.push({ type: 'warning', roles: ['TruongTrungTam'], targetMenu: 'duyet-lich', text: `Có ${pendingCount} bản đăng ký đang chờ xử lý / duyệt.` });
+      const pendingByRoom = new Map();
+      for (const r of pendingRegs) {
+        if (!r.ma_phong_mong_muon) continue;
+        pendingByRoom.set(r.ma_phong_mong_muon, (pendingByRoom.get(r.ma_phong_mong_muon) || 0) + 1);
+      }
+      for (const [mp, cnt] of pendingByRoom.entries()) {
+        notifications.push({ type: 'warning', roles: ['NhanVien'], maPhong: mp, targetMenu: 'xep-lich', text: `Phòng ${mp} có ${cnt} bản đăng ký đang chờ kiểm tra / xếp lịch.` });
+      }
+    }
+    maintRooms.forEach(r => notifications.push({ type: 'danger', roles: ['TruongTrungTam', 'NhanVien'], maPhong: r.ma_phong, text: `${r.ten_phong} (${r.ma_phong}) đang ở trạng thái bảo trì.` }));
     notifications.push({ type: 'info', text: `Hiện có ${upcomingCount} buổi thực hành sắp diễn ra trong lịch.` });
 
     return {
@@ -555,7 +676,7 @@ async function createSqlServerStore() {
       nhanVien: nv.recordset.map(r => ({
         ma_nhan_vien: r.MaNhanVien, ho_ten: r.HoTen, ngay_sinh: formatDateVN(r.NgaySinh),
         gioi_tinh: r.GioiTinh || 'Nam', so_dien_thoai: r.SoDienThoai || '', email: r.Email || '',
-        ma_mon_hoc_phu_trach: r.MaMonHocPhuTrach || '', ten_mon_hoc_phu_trach: r.TenMonHocPhuTrach || ''
+        ma_phong_phu_trach: r.MaPhongPhuTrach || '', ten_phong_phu_trach: r.TenPhongPhuTrach || ''
       })),
       taiKhoan: tk.recordset.map(r => ({
         ma_tai_khoan: r.MaTaiKhoan, ten_dang_nhap: r.TenDangNhap, vai_tro: r.VaiTro,
@@ -587,6 +708,44 @@ async function createSqlServerStore() {
       .input('ExcludeMaLich', sql.NVarChar(20), excludeMaLich)
       .execute('dbo.sp_KiemTraXungDotPhong');
     return r.recordset[0] || null;
+  }
+
+  async function getTeacherAndClassConflict(regInfo, isoDate, tietBD, tietKT, excludeMaLich = null) {
+    const r = await pool.request()
+      .input('Ngay', sql.Date, isoDate)
+      .input('TietBD', sql.Int, tietBD)
+      .input('TietKT', sql.Int, tietKT)
+      .input('ExcludeMaLich', sql.NVarChar(20), excludeMaLich)
+      .input('MaGV', sql.NVarChar(10), regInfo.MaGiaoVien)
+      .input('MaLop1', sql.NVarChar(10), regInfo.MaLop)
+      .input('MaLop2', sql.NVarChar(10), regInfo.MaLopGhep || null)
+      .query(`
+        SELECT l.MaLichPhong, l.MaPhong, l.MaDangKy, l.TietBatDau, l.TietKetThuc,
+               b.MaGiaoVien, gv.HoTen AS TenGV,
+               b.MaLop, b.MaLopGhep,
+               CASE WHEN lh2.TenLop IS NOT NULL THEN CONCAT(lh.TenLop, N' + ', lh2.TenLop) ELSE lh.TenLop END AS TenLop
+        FROM dbo.LichPhongThucHanh l
+        JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
+        JOIN dbo.GiaoVien gv ON gv.MaGiaoVien = b.MaGiaoVien
+        JOIN dbo.LopHoc lh ON lh.MaLop = b.MaLop
+        LEFT JOIN dbo.LopHoc lh2 ON lh2.MaLop = b.MaLopGhep
+        WHERE l.TrangThai <> 2
+          AND l.Ngay = @Ngay
+          AND l.TietBatDau <= @TietKT
+          AND l.TietKetThuc >= @TietBD
+          AND (@ExcludeMaLich IS NULL OR l.MaLichPhong <> @ExcludeMaLich)
+          AND (
+            b.MaGiaoVien = @MaGV
+            OR b.MaLop = @MaLop1
+            OR b.MaLopGhep = @MaLop1
+            OR (@MaLop2 IS NOT NULL AND (b.MaLop = @MaLop2 OR b.MaLopGhep = @MaLop2))
+          )
+      `);
+    const rows = r.recordset || [];
+    const teacherConflict = rows.find(x => x.MaGiaoVien === regInfo.MaGiaoVien) || null;
+    const regClasses = new Set([regInfo.MaLop, regInfo.MaLopGhep].filter(Boolean));
+    const classConflict = rows.find(x => regClasses.has(x.MaLop) || (x.MaLopGhep && regClasses.has(x.MaLopGhep))) || null;
+    return { teacherConflict, classConflict };
   }
 
   async function resolveActorAccountId(tenDangNhap) {
@@ -624,28 +783,67 @@ async function createSqlServerStore() {
       throw e;
     }
     const nvRes = await pool.request().input('nv', sql.NVarChar(10), maNV).query(`
-      SELECT n.MaNhanVien, n.HoTen, n.MaMonHocPhuTrach, COALESCE(m.TenMonHoc, N'') AS TenMonHocPhuTrach
-      FROM dbo.NhanVien n LEFT JOIN dbo.MonHoc m ON n.MaMonHocPhuTrach = m.MaMonHoc
+      SELECT n.MaNhanVien, n.HoTen, n.MaPhongPhuTrach, COALESCE(p.TenPhong, N'') AS TenPhongPhuTrach
+      FROM dbo.NhanVien n LEFT JOIN dbo.PhongThucHanh p ON n.MaPhongPhuTrach = p.MaPhong
       WHERE n.MaNhanVien = @nv
     `);
     return nvRes.recordset[0] || null;
   }
 
-  async function assertEmployeeOwnsSubject(actor, targetMaMonHoc) {
+  async function assertEmployeeOwnsRoom(actor, targetMaPhong) {
     const emp = await resolveEmployeeActor(actor);
     if (!emp) return; // Not an employee (Admin / Teacher / system test)
-    if (!emp.MaMonHocPhuTrach) {
-      const e = new Error(`Nhân viên ${emp.MaNhanVien} (${emp.HoTen}) chưa được phân công phụ trách môn học nào nên không thể thao tác.`);
+    if (!emp.MaPhongPhuTrach) {
+      const e = new Error(`Nhân viên ${emp.MaNhanVien} (${emp.HoTen}) chưa được phân công phụ trách phòng học nào nên không thể thao tác.`);
       e.statusCode = 403;
       throw e;
     }
-    if (emp.MaMonHocPhuTrach !== targetMaMonHoc) {
-      const mRes = await pool.request().input('mh', sql.NVarChar(10), targetMaMonHoc)
-        .query('SELECT TenMonHoc FROM dbo.MonHoc WHERE MaMonHoc = @mh');
-      const targetName = mRes.recordset[0]?.TenMonHoc || targetMaMonHoc;
-      const e = new Error(`Bạn phụ trách môn "${emp.TenMonHocPhuTrach}" (${emp.MaMonHocPhuTrach}), không có quyền thao tác trên bản đăng ký / lịch thuộc môn "${targetName}" (${targetMaMonHoc})!`);
+    if (!targetMaPhong || emp.MaPhongPhuTrach !== targetMaPhong) {
+      const pRes = targetMaPhong
+        ? await pool.request().input('mp', sql.NVarChar(10), targetMaPhong).query('SELECT TenPhong FROM dbo.PhongThucHanh WHERE MaPhong = @mp')
+        : { recordset: [] };
+      const targetName = pRes.recordset[0]?.TenPhong || targetMaPhong || 'chưa chọn phòng';
+      const e = new Error(`Bạn phụ trách phòng "${emp.MaPhongPhuTrach} - ${emp.TenPhongPhuTrach}", không có quyền thao tác trên bản đăng ký / lịch của phòng "${targetMaPhong || 'N/A'} - ${targetName}"!`);
       e.statusCode = 403;
       throw e;
+    }
+  }
+
+  function parseClassListFromBody(b) {
+    let raw = [];
+    if (Array.isArray(b.danh_sach_lop)) raw = b.danh_sach_lop;
+    else if (typeof b.danh_sach_lop === 'string' && b.danh_sach_lop.trim()) raw = b.danh_sach_lop.split(/[,+;|]+/);
+    else if (typeof b.ten_lop === 'string' && b.ten_lop.trim()) raw = b.ten_lop.split(/[,+;|]+/);
+    if (b.ten_lop_ghep && String(b.ten_lop_ghep).trim()) raw.push(String(b.ten_lop_ghep).trim());
+    const uniq = [...new Set(raw.map(s => String(s || '').trim()).filter(Boolean))];
+    if (uniq.length === 0) {
+      const e = new Error('Vui lòng chọn ít nhất 1 lớp học.');
+      e.statusCode = 400; throw e;
+    }
+    if (uniq.length > 2) {
+      const e = new Error('Mỗi bản đăng ký chỉ được phép chọn tối đa 2 lớp ghép.');
+      e.statusCode = 400; throw e;
+    }
+    return uniq;
+  }
+
+  function validateShiftPeriods(tietBD, tietKT, caHoc) {
+    if (!Number.isInteger(tietBD) || !Number.isInteger(tietKT) || tietBD < 1 || tietKT > 12 || tietKT < tietBD) {
+      const e = new Error('Tiết bắt đầu và tiết kết thúc phải nằm trong 1–12 và Tiết kết thúc >= Tiết bắt đầu.');
+      e.statusCode = 400; throw e;
+    }
+    const ca = String(caHoc || '').toUpperCase();
+    if (ca === 'SANG' && (tietBD < 1 || tietKT > 6)) {
+      const e = new Error('Ca sáng chỉ cho phép chọn tiết từ 1 đến 6.');
+      e.statusCode = 400; throw e;
+    }
+    if (ca === 'CHIEU' && (tietBD < 7 || tietKT > 12)) {
+      const e = new Error('Ca chiều chỉ cho phép chọn tiết từ 7 đến 12.');
+      e.statusCode = 400; throw e;
+    }
+    if (tietBD <= 6 && tietKT >= 7) {
+      const e = new Error('Tiết bắt đầu và tiết kết thúc phải nằm trong cùng 1 ca (Ca sáng: 1–6 hoặc Ca chiều: 7–12).');
+      e.statusCode = 400; throw e;
     }
   }
 
@@ -782,8 +980,14 @@ async function createSqlServerStore() {
       return buildSessionFromAccount(tk);
     },
 
-    async getAvailableRooms({ ngay, tietBD, tietKT, sucChua, trangThai }) {
-      const iso = toIsoDate(ngay);
+    async getAvailableRooms({ ngay, tuNgay, denNgay, thu, tietBD, tietKT, sucChua, trangThai }) {
+      const startIso = toIsoDate(tuNgay || ngay);
+      const endIso = toIsoDate(denNgay || tuNgay || ngay);
+      let checkDates = [];
+      if (startIso && endIso) {
+        const thuList = parseWeekdayList(thu);
+        checkDates = generateCandidateDates(startIso, endIso, thuList.length > 0 ? thuList : [], 120).map(toIsoDate);
+      }
       const r = await pool.request().query('SELECT * FROM dbo.PhongThucHanh ORDER BY MaPhong');
       const rooms = [];
       for (const row of r.recordset) {
@@ -791,16 +995,103 @@ async function createSqlServerStore() {
         if (Number(row.SucChua) < sucChua) continue;
         if (trangThai && trangThai !== 'Tất cả' && stText !== trangThai) continue;
         if (Number(row.TrangThai) !== 1) continue;
-        if (iso) {
+        let hasConflict = false;
+        for (const iso of checkDates) {
           const conflict = await getRoomConflict(row.MaPhong, iso, tietBD, tietKT);
-          if (conflict) continue;
+          if (conflict) { hasConflict = true; break; }
         }
+        if (hasConflict) continue;
         rooms.push({
           ma_phong: row.MaPhong, ten_phong: row.TenPhong, vi_tri: row.ViTri || '',
           suc_chua: row.SucChua, trang_thai: stText
         });
       }
       return rooms;
+    },
+
+    async getRoomPeriodAvailability({ tuNgay, denNgay, thu, ca, sucChua = 0, trangThai = '', maPhong = '' }) {
+      const startIso = toIsoDate(tuNgay);
+      const endIso = toIsoDate(denNgay || tuNgay);
+      if (!startIso || !endIso) {
+        const e = new Error('Vui lòng chọn Ngày bắt đầu và Ngày kết thúc hợp lệ.');
+        e.statusCode = 400; throw e;
+      }
+      if (startIso > endIso) {
+        const e = new Error('Ngày bắt đầu không được lớn hơn Ngày kết thúc.');
+        e.statusCode = 400; throw e;
+      }
+      const thuList = parseWeekdayList(thu);
+      const checkDates = generateCandidateDates(startIso, endIso, thuList, 120);
+      if (checkDates.length === 0) {
+        const e = new Error('Không có ngày nào khớp Thứ đã chọn trong khoảng ngày này.');
+        e.statusCode = 400; throw e;
+      }
+      const caParts = String(ca || 'SANG').toUpperCase().split(/[,;|]+/).map(s => s.trim()).filter(Boolean);
+      const periods = [];
+      if (caParts.includes('SANG') || caParts.length === 0) {
+        for (let p = 1; p <= 6; p++) periods.push(p);
+      }
+      if (caParts.includes('CHIEU')) {
+        for (let p = 7; p <= 12; p++) periods.push(p);
+      }
+      if (periods.length === 0) {
+        for (let p = 1; p <= 6; p++) periods.push(p);
+      }
+
+      const [phRes, lpRes] = await Promise.all([
+        pool.request().query('SELECT * FROM dbo.PhongThucHanh ORDER BY MaPhong'),
+        pool.request()
+          .input('d1', sql.Date, startIso)
+          .input('d2', sql.Date, endIso)
+          .query(`
+            SELECT l.MaPhong, CONVERT(VARCHAR(10), l.Ngay, 23) AS NgayIso, l.TietBatDau, l.TietKetThuc,
+                   l.MaLichPhong,
+                   CASE WHEN lh2.TenLop IS NOT NULL THEN CONCAT(lh.TenLop, N' + ', lh2.TenLop) ELSE lh.TenLop END AS TenLop,
+                   mh.TenMonHoc
+            FROM dbo.LichPhongThucHanh l
+            JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
+            JOIN dbo.LopHoc lh ON b.MaLop = lh.MaLop
+            LEFT JOIN dbo.LopHoc lh2 ON b.MaLopGhep = lh2.MaLop
+            JOIN dbo.MonHoc mh ON b.MaMonHoc = mh.MaMonHoc
+            WHERE l.TrangThai <> 2 AND l.Ngay BETWEEN @d1 AND @d2
+          `)
+      ]);
+
+      const checkIsoSet = new Set(checkDates.map(toIsoDate));
+      const sessionsByRoom = new Map();
+      for (const s of lpRes.recordset) {
+        if (!checkIsoSet.has(s.NgayIso)) continue;
+        if (!sessionsByRoom.has(s.MaPhong)) sessionsByRoom.set(s.MaPhong, []);
+        sessionsByRoom.get(s.MaPhong).push(s);
+      }
+
+      const rooms = [];
+      for (const row of phRes.recordset) {
+        const stText = phongStatusText(row.TrangThai);
+        if (maPhong && row.MaPhong !== maPhong) continue;
+        if (Number(row.SucChua) < Number(sucChua || 0)) continue;
+        if (trangThai && trangThai !== 'Tất cả' && stText !== trangThai) continue;
+        const roomSessions = sessionsByRoom.get(row.MaPhong) || [];
+        const slots = periods.map(tiet => {
+          const hits = roomSessions.filter(s => Number(s.TietBatDau) <= tiet && Number(s.TietKetThuc) >= tiet);
+          const details = hits.map(h => `${formatDateVN(h.NgayIso)}: ${h.TenLop} (${h.TenMonHoc})`);
+          return { tiet, busy: hits.length > 0, details };
+        });
+        rooms.push({
+          ma_phong: row.MaPhong,
+          ten_phong: row.TenPhong,
+          vi_tri: row.ViTri || '',
+          suc_chua: row.SucChua,
+          trang_thai: stText,
+          slots
+        });
+      }
+
+      return {
+        dates: checkDates.map(formatDateVN),
+        periods,
+        rooms
+      };
     },
 
     async createPhong(b) {
@@ -878,7 +1169,7 @@ async function createSqlServerStore() {
         .query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const reg = rReg.recordset[0];
       if (!reg) throw new Error('Không tìm thấy bản đăng ký.');
-      await assertEmployeeOwnsSubject(_actor, reg.MaMonHoc);
+      await assertEmployeeOwnsRoom(_actor, reg.MaPhongMongMuon);
       const isoNgay = toIsoDate(ngay) || toIsoDate(reg.NgayBatDau);
       const res = await pool.request()
         .input('MaDangKy', sql.NVarChar(15), maDangKy)
@@ -898,35 +1189,53 @@ async function createSqlServerStore() {
 
     async createBanDangKy(b) {
       assertNotEmployee(b._actor, 'tạo mới');
-      const tietBD = Number(b.tiet_bat_dau || 1);
-      const tietKT = Number(b.tiet_ket_thuc || 3);
-      if (tietKT < tietBD) throw new Error('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
+      const fallbackShift = String(b.ca_hoc || '').toUpperCase() === 'CHIEU' ? 'CHIEU' : 'SANG';
+      const slots = parseWeekdayShiftSlots(b.thu_trong_tuan || 'Thứ 2 (Sáng)', fallbackShift);
+      if (slots.length === 0) {
+        const e = new Error('Vui lòng chọn ít nhất 1 Thứ – Ca học (Sáng hoặc Chiều)!');
+        e.statusCode = 400; throw e;
+      }
+      const hasExplicitTiet = b.tiet_bat_dau !== undefined && b.tiet_bat_dau !== '' && b.tiet_ket_thuc !== undefined && b.tiet_ket_thuc !== '';
+      const tietBD = hasExplicitTiet ? Number(b.tiet_bat_dau) : (slots[0].ca === 'CHIEU' ? 7 : 1);
+      const tietKT = hasExplicitTiet ? Number(b.tiet_ket_thuc) : (slots[0].ca === 'CHIEU' ? 12 : 6);
+      validateShiftPeriods(tietBD, tietKT, hasExplicitTiet ? b.ca_hoc : slots[0].ca);
       const ma = await nextId('BanDangKy', 'MaDangKy', 'BDK', 3);
 
       const gvRes = await pool.request().input('ht', sql.NVarChar(50), b.giao_vien || 'Nguyễn Minh Anh')
         .query('SELECT TOP 1 MaGiaoVien FROM dbo.GiaoVien WHERE HoTen = @ht');
-      const lopRes = await pool.request().input('tl', sql.NVarChar(50), b.ten_lop)
+      const classNames = parseClassListFromBody(b);
+      const lop1Res = await pool.request().input('tl', sql.NVarChar(50), classNames[0])
         .query('SELECT TOP 1 MaLop FROM dbo.LopHoc WHERE TenLop = @tl');
+      let maLopGhep = null;
+      if (classNames[1]) {
+        const lop2Res = await pool.request().input('tl2', sql.NVarChar(50), classNames[1])
+          .query('SELECT TOP 1 MaLop FROM dbo.LopHoc WHERE TenLop = @tl2');
+        maLopGhep = lop2Res.recordset[0]?.MaLop || null;
+        if (!maLopGhep) throw new Error(`Không tìm thấy lớp ghép "${classNames[1]}".`);
+      }
       const mhRes = await pool.request().input('tm', sql.NVarChar(50), b.ten_mon_hoc)
         .query('SELECT TOP 1 MaMonHoc FROM dbo.MonHoc WHERE TenMonHoc = @tm');
 
       const maGV = gvRes.recordset[0]?.MaGiaoVien || 'GV001';
-      const maLop = lopRes.recordset[0]?.MaLop;
+      const maLop = lop1Res.recordset[0]?.MaLop;
       const maMH = mhRes.recordset[0]?.MaMonHoc;
       if (!maLop || !maMH) throw new Error('Vui lòng chọn Lớp và Môn học hợp lệ.');
+      const maPhongMM = String(b.ma_phong_mong_muon || b.ma_phong || 'PH01').trim();
+      const phRes = await pool.request().input('mp', sql.NVarChar(10), maPhongMM)
+        .query('SELECT TOP 1 MaPhong FROM dbo.PhongThucHanh WHERE MaPhong = @mp');
+      if (!phRes.recordset[0]) throw new Error('Vui lòng chọn Phòng thực hành hợp lệ.');
       const nbd = toIsoDate(b.ngay_bat_dau);
       const nkt = toIsoDate(b.ngay_ket_thuc);
       if (!nbd || !nkt) throw new Error('Ngày bắt đầu và ngày kết thúc không hợp lệ (định dạng dd/mm/yyyy).');
-      const thuList = parseWeekdayList(b.thu_trong_tuan || 'Thứ 2');
-      const thuLabel = thuList.length > 0 ? thuList.join(', ') : 'Thứ 2';
-      const primaryThu = THU_TO_INT[thuList[0]] || 2;
-      const tongSoBuoi = Number(b.tong_so_buoi || 6);
-      validateScheduleRange(nbd, nkt, thuLabel, tongSoBuoi);
+      const thuLabel = formatWeekdayShiftSlots(slots);
+      const primaryThu = THU_TO_INT[slots[0].thu] || 2;
+      const tongSoBuoi = Number(b.tong_so_buoi || countSessionsInRange(nbd, nkt, slots) || 1);
+      validateScheduleRange(nbd, nkt, slots, tongSoBuoi);
 
       try {
         await pool.request()
           .input('ma', sql.NVarChar(15), ma)
-          .input('nh', sql.NVarChar(15), b.nam_hoc || '2025-2026')
+          .input('nh', sql.NVarChar(15), b.nam_hoc || '2026-2027')
           .input('hk', sql.NVarChar(5), String(b.hoc_ky || '1'))
           .input('tbd', sql.Int, tietBD)
           .input('tkt', sql.Int, tietKT)
@@ -934,15 +1243,18 @@ async function createSqlServerStore() {
           .input('nbd', sql.Date, nbd)
           .input('nkt', sql.Date, nkt)
           .input('thu', sql.Int, primaryThu)
-          .input('dst', sql.NVarChar(50), thuLabel)
+          .input('dst', sql.NVarChar(200), thuLabel)
           .input('gv', sql.NVarChar(10), maGV)
           .input('lop', sql.NVarChar(10), maLop)
+          .input('lop2', sql.NVarChar(10), maLopGhep)
           .input('mh', sql.NVarChar(10), maMH)
+          .input('ph', sql.NVarChar(10), maPhongMM)
           .query(`
             INSERT INTO dbo.BanDangKy (
               MaDangKy, NamHoc, HocKy, TietBatDauMongMuon, TietKetThucMongMuon, TongSoBuoi,
-              NgayBatDau, NgayKetThuc, ThuTrongTuan, DanhSachThu, NgayDangKy, TrangThai, MaGiaoVien, MaLop, MaMonHoc, MaTaiKhoanDuyet
-            ) VALUES (@ma, @nh, @hk, @tbd, @tkt, @tsb, @nbd, @nkt, @thu, @dst, GETDATE(), 0, @gv, @lop, @mh, NULL)
+              NgayBatDau, NgayKetThuc, ThuTrongTuan, DanhSachThu, NgayDangKy, TrangThai,
+              MaGiaoVien, MaLop, MaLopGhep, MaMonHoc, MaPhongMongMuon, MaTaiKhoanDuyet
+            ) VALUES (@ma, @nh, @hk, @tbd, @tkt, @tsb, @nbd, @nkt, @thu, @dst, GETDATE(), 0, @gv, @lop, @lop2, @mh, @ph, NULL)
           `);
       } catch (err) {
         const allMsgs = [err.message, ...(err.precedingErrors || []).map(x => x.message)].join(' | ');
@@ -961,23 +1273,55 @@ async function createSqlServerStore() {
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
-      if (Number(existing.TrangThai) !== 0) throw new Error('Chỉ được sửa bản đăng ký đang ở trạng thái Chờ duyệt.');
+      if (Number(existing.TrangThai) !== 0) {
+        const e = new Error('Chỉ được sửa bản đăng ký đang ở trạng thái Chờ duyệt.');
+        e.statusCode = 400; throw e;
+      }
+      const schedCntRes = await pool.request()
+        .input('ma', sql.NVarChar(15), id)
+        .query('SELECT COUNT(*) AS cnt FROM dbo.LichPhongThucHanh WHERE MaDangKy = @ma AND TrangThai <> 2');
+      const schedCnt = Number(schedCntRes.recordset[0]?.cnt || 0);
+      if (schedCnt > 0) {
+        const e = new Error(`Đơn ${id} đã được nhân viên xếp ${schedCnt} buổi chi tiết, không thể tự sửa. Vui lòng liên hệ nhân viên hoặc hủy đơn để đặt lại.`);
+        e.statusCode = 400; throw e;
+      }
 
-      const tietBD = Number(b.tiet_bat_dau || existing.TietBatDauMongMuon);
-      const tietKT = Number(b.tiet_ket_thuc || existing.TietKetThucMongMuon);
-      if (tietKT < tietBD) throw new Error('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
+      const existingShift = Number(existing.TietBatDauMongMuon) >= 7 ? 'CHIEU' : 'SANG';
+      const existingThuStr = (existing.DanhSachThu && String(existing.DanhSachThu).trim()) || INT_TO_THU[existing.ThuTrongTuan] || 'Thứ 2';
+      const slots = parseWeekdayShiftSlots(b.thu_trong_tuan || existingThuStr, String(b.ca_hoc || existingShift).toUpperCase());
+      if (slots.length === 0) {
+        const e = new Error('Vui lòng chọn ít nhất 1 Thứ – Ca học (Sáng hoặc Chiều)!');
+        e.statusCode = 400; throw e;
+      }
+      const hasExplicitTiet = b.tiet_bat_dau !== undefined && b.tiet_bat_dau !== '' && b.tiet_ket_thuc !== undefined && b.tiet_ket_thuc !== '';
+      const tietBD = hasExplicitTiet ? Number(b.tiet_bat_dau) : (slots[0].ca === 'CHIEU' ? 7 : 1);
+      const tietKT = hasExplicitTiet ? Number(b.tiet_ket_thuc) : (slots[0].ca === 'CHIEU' ? 12 : 6);
+      validateShiftPeriods(tietBD, tietKT, hasExplicitTiet ? b.ca_hoc : slots[0].ca);
 
-      const lopRes = await pool.request().input('tl', sql.NVarChar(50), b.ten_lop).query('SELECT TOP 1 MaLop FROM dbo.LopHoc WHERE TenLop = @tl');
+      let nextMaLop = existing.MaLop;
+      let nextMaLopGhep = existing.MaLopGhep || null;
+      if (b.danh_sach_lop !== undefined || b.ten_lop !== undefined) {
+        const classNames = parseClassListFromBody(b);
+        const lop1Res = await pool.request().input('tl', sql.NVarChar(50), classNames[0]).query('SELECT TOP 1 MaLop FROM dbo.LopHoc WHERE TenLop = @tl');
+        if (!lop1Res.recordset[0]) throw new Error(`Không tìm thấy lớp "${classNames[0]}".`);
+        nextMaLop = lop1Res.recordset[0].MaLop;
+        if (classNames[1]) {
+          const lop2Res = await pool.request().input('tl2', sql.NVarChar(50), classNames[1]).query('SELECT TOP 1 MaLop FROM dbo.LopHoc WHERE TenLop = @tl2');
+          if (!lop2Res.recordset[0]) throw new Error(`Không tìm thấy lớp ghép "${classNames[1]}".`);
+          nextMaLopGhep = lop2Res.recordset[0].MaLop;
+        } else {
+          nextMaLopGhep = null;
+        }
+      }
       const mhRes = await pool.request().input('tm', sql.NVarChar(50), b.ten_mon_hoc).query('SELECT TOP 1 MaMonHoc FROM dbo.MonHoc WHERE TenMonHoc = @tm');
+      const nextPhongMM = String(b.ma_phong_mong_muon || existing.MaPhongMongMuon || 'PH01').trim();
 
       const nextNbd = b.ngay_bat_dau ? toIsoDate(b.ngay_bat_dau) : existing.NgayBatDau;
       const nextNkt = b.ngay_ket_thuc ? toIsoDate(b.ngay_ket_thuc) : existing.NgayKetThuc;
-      const existingThuStr = (existing.DanhSachThu && String(existing.DanhSachThu).trim()) || INT_TO_THU[existing.ThuTrongTuan] || 'Thứ 2';
-      const nextThuList = parseWeekdayList(b.thu_trong_tuan || existingThuStr);
-      const nextThuLabel = nextThuList.length > 0 ? nextThuList.join(', ') : existingThuStr;
-      const nextPrimaryThu = THU_TO_INT[nextThuList[0]] || existing.ThuTrongTuan;
-      const nextTsb = Number(b.tong_so_buoi || existing.TongSoBuoi);
-      validateScheduleRange(nextNbd, nextNkt, nextThuLabel, nextTsb);
+      const nextThuLabel = formatWeekdayShiftSlots(slots);
+      const nextPrimaryThu = THU_TO_INT[slots[0].thu] || existing.ThuTrongTuan;
+      const nextTsb = Number(b.tong_so_buoi || countSessionsInRange(nextNbd, nextNkt, slots) || existing.TongSoBuoi);
+      validateScheduleRange(nextNbd, nextNkt, slots, nextTsb);
 
       try {
         await pool.request()
@@ -990,14 +1334,16 @@ async function createSqlServerStore() {
           .input('nbd', sql.Date, nextNbd)
           .input('nkt', sql.Date, nextNkt)
           .input('thu', sql.Int, nextPrimaryThu)
-          .input('dst', sql.NVarChar(50), nextThuLabel)
-          .input('lop', sql.NVarChar(10), lopRes.recordset[0]?.MaLop || existing.MaLop)
+          .input('dst', sql.NVarChar(200), nextThuLabel)
+          .input('lop', sql.NVarChar(10), nextMaLop)
+          .input('lop2', sql.NVarChar(10), nextMaLopGhep)
           .input('mh', sql.NVarChar(10), mhRes.recordset[0]?.MaMonHoc || existing.MaMonHoc)
+          .input('ph', sql.NVarChar(10), nextPhongMM)
           .query(`
             UPDATE dbo.BanDangKy
             SET NamHoc = @nh, HocKy = @hk, TietBatDauMongMuon = @tbd, TietKetThucMongMuon = @tkt,
                 TongSoBuoi = @tsb, NgayBatDau = @nbd, NgayKetThuc = @nkt, ThuTrongTuan = @thu, DanhSachThu = @dst,
-                MaLop = @lop, MaMonHoc = @mh,
+                MaLop = @lop, MaLopGhep = @lop2, MaMonHoc = @mh, MaPhongMongMuon = @ph,
                 TrangThaiXuLy = CASE WHEN TrangThaiXuLy IN (N'CHO_GV_SUA', N'CHO_ADMIN_TU_CHOI') THEN N'DA_SUA_GUI_LAI' ELSE TrangThaiXuLy END,
                 TruongLoi = NULL,
                 NoiDungYeuCauSua = NULL
@@ -1034,6 +1380,11 @@ async function createSqlServerStore() {
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
+      if (Number(existing.TrangThai) !== 0) {
+        const e = new Error(`Chỉ được xử lý đơn đang ở trạng thái Chờ duyệt (đơn ${id} hiện là ${bdkStatusText(existing.TrangThai)}).`);
+        e.statusCode = 400;
+        throw e;
+      }
       const statusMap = { approve: 1, reject: 2, cancel: 3 };
       const st = statusMap[action];
       if (action === 'approve' && existing.TrangThaiXuLy === 'CHO_ADMIN_TU_CHOI') {
@@ -1041,8 +1392,21 @@ async function createSqlServerStore() {
         e.statusCode = 400;
         throw e;
       }
+      if (action === 'approve') {
+        const schedRes = await pool.request()
+          .input('ma', sql.NVarChar(15), id)
+          .query('SELECT COUNT(*) AS cnt FROM dbo.LichPhongThucHanh WHERE MaDangKy = @ma AND TrangThai <> 2');
+        const schedCount = Number(schedRes.recordset[0]?.cnt || 0);
+        if (schedCount < Number(existing.TongSoBuoi)) {
+          const e = new Error(`Chưa thể duyệt đơn ${id}: Nhân viên mới xếp ${schedCount} / ${existing.TongSoBuoi} buổi. Cần xếp đủ lịch trước khi phê duyệt.`);
+          e.statusCode = 400;
+          throw e;
+        }
+      }
       if (action === 'reject' && !String(reason || '').trim()) {
-        throw new Error('Vui lòng nhập lý do từ chối.');
+        const e = new Error('Vui lòng nhập lý do từ chối.');
+        e.statusCode = 400;
+        throw e;
       }
       await pool.request()
         .input('MaDangKy', sql.NVarChar(15), id)
@@ -1056,7 +1420,7 @@ async function createSqlServerStore() {
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
-      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
+      await assertEmployeeOwnsRoom(b._actor, existing.MaPhongMongMuon);
       if (Number(existing.TrangThai) !== 0) {
         const e = new Error('Chỉ được gửi yêu cầu sửa đổi cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -1081,7 +1445,7 @@ async function createSqlServerStore() {
       const r = await pool.request().input('ma', sql.NVarChar(15), id).query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
-      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
+      await assertEmployeeOwnsRoom(b._actor, existing.MaPhongMongMuon);
       if (Number(existing.TrangThai) !== 0) {
         const e = new Error('Chỉ được gửi yêu cầu từ chối cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -1107,13 +1471,17 @@ async function createSqlServerStore() {
     async checkScheduleConflicts(b) {
       const regRes = await pool.request().input('ma', sql.NVarChar(15), b.ma_dang_ky)
         .query(`
-          SELECT b.*, lh.TenLop, lh.QuanSo
-          FROM dbo.BanDangKy b JOIN dbo.LopHoc lh ON b.MaLop = lh.MaLop
+          SELECT b.*,
+                 CASE WHEN lh2.TenLop IS NOT NULL THEN CONCAT(lh.TenLop, N' + ', lh2.TenLop) ELSE lh.TenLop END AS TenLop,
+                 (lh.QuanSo + ISNULL(lh2.QuanSo, 0)) AS QuanSo
+          FROM dbo.BanDangKy b
+          JOIN dbo.LopHoc lh ON b.MaLop = lh.MaLop
+          LEFT JOIN dbo.LopHoc lh2 ON b.MaLopGhep = lh2.MaLop
           WHERE b.MaDangKy = @ma
         `);
       const reg = regRes.recordset[0];
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
-      await assertEmployeeOwnsSubject(b._actor, reg.MaMonHoc);
+      await assertEmployeeOwnsRoom(b._actor, reg.MaPhongMongMuon || b.ma_phong);
 
       const roomRes = await pool.request().input('mp', sql.NVarChar(10), b.ma_phong)
         .query('SELECT * FROM dbo.PhongThucHanh WHERE MaPhong = @mp');
@@ -1127,67 +1495,136 @@ async function createSqlServerStore() {
       }
       if (Number(room.TrangThai) !== 1) {
         warnings.push(`Phòng ${room.TenPhong} đang ở trạng thái ${phongStatusText(room.TrangThai)}.`);
+        conflictFields.add('ma_phong_mong_muon');
       }
       if (Number(room.SucChua) < Number(reg.QuanSo)) {
         warnings.push(`Sức chứa phòng (${room.SucChua}) nhỏ hơn quân số lớp (${reg.QuanSo} SV).`);
         conflictFields.add('ten_lop');
-      }
-      const tietBD = Number(b.tiet_bat_dau || 1);
-      const tietKT = Number(b.tiet_ket_thuc || 3);
-      if (tietKT < tietBD) {
-        warnings.push('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
-        conflictFields.add('tiet_bat_dau');
-        conflictFields.add('tiet_ket_thuc');
+        conflictFields.add('ma_phong_mong_muon');
       }
 
-      const thuLabel = (reg.DanhSachThu && String(reg.DanhSachThu).trim()) ? String(reg.DanhSachThu).trim() : (INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2');
-      const requestedBuoi = Number(b.so_buoi_can_xep || reg.TongSoBuoi);
-      const dates = generateCandidateDates(
+      const regFallbackShift = Number(reg.TietBatDauMongMuon) >= 7 ? 'CHIEU' : 'SANG';
+      const thuRaw = (reg.DanhSachThu && String(reg.DanhSachThu).trim()) ? String(reg.DanhSachThu).trim() : (INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2');
+      let slotConfigs = [];
+      if (Array.isArray(b.slot_configs) && b.slot_configs.length > 0) {
+        slotConfigs = b.slot_configs.map(sc => ({
+          thu: String(sc.thu || '').trim(),
+          ca: normalizeShiftCode(sc.ca, regFallbackShift),
+          tiet_bat_dau: Number(sc.tiet_bat_dau || 1),
+          tiet_ket_thuc: Number(sc.tiet_ket_thuc || 3)
+        })).filter(sc => Object.prototype.hasOwnProperty.call(WEEKDAY_MAP, sc.thu));
+      } else {
+        const parsedSlots = parseWeekdayShiftSlots(thuRaw, regFallbackShift);
+        const tbd = Number(b.tiet_bat_dau || reg.TietBatDauMongMuon || 1);
+        const tkt = Number(b.tiet_ket_thuc || reg.TietKetThucMongMuon || 3);
+        slotConfigs = parsedSlots.map(sl => ({
+          thu: sl.thu,
+          ca: sl.ca,
+          tiet_bat_dau: tbd,
+          tiet_ket_thuc: tkt
+        }));
+      }
+
+      if (slotConfigs.length === 0) {
+        warnings.push('Vui lòng tick chọn ít nhất 1 Thứ – Ca để kiểm tra và xếp lịch.');
+        conflictFields.add('thu_trong_tuan');
+      }
+      for (const sc of slotConfigs) {
+        const caLabel = sc.ca === 'CHIEU' ? 'Ca chiều (7–12)' : 'Ca sáng (1–6)';
+        if (sc.tiet_ket_thuc < sc.tiet_bat_dau) {
+          warnings.push(`${sc.thu} (${caLabel}): Tiết kết thúc phải >= Tiết bắt đầu.`);
+          conflictFields.add('thu_trong_tuan');
+        } else if (sc.ca === 'SANG' && (sc.tiet_bat_dau < 1 || sc.tiet_ket_thuc > 6)) {
+          warnings.push(`${sc.thu} (${caLabel}): Tiết phải nằm trong 1–6.`);
+          conflictFields.add('thu_trong_tuan');
+        } else if (sc.ca === 'CHIEU' && (sc.tiet_bat_dau < 7 || sc.tiet_ket_thuc > 12)) {
+          warnings.push(`${sc.thu} (${caLabel}): Tiết phải nằm trong 7–12.`);
+          conflictFields.add('thu_trong_tuan');
+        }
+      }
+
+      const existingCntRes = await pool.request()
+        .input('ma', sql.NVarChar(15), reg.MaDangKy)
+        .query('SELECT COUNT(*) AS cnt FROM dbo.LichPhongThucHanh WHERE MaDangKy = @ma AND TrangThai <> 2');
+      const existingCount = Number(existingCntRes.recordset[0]?.cnt || 0);
+      const remainingAllowed = Math.max(0, Number(reg.TongSoBuoi) - existingCount);
+
+      const maxPossible = countSessionsInRange(b.ngay_bat_dau || reg.NgayBatDau, b.ngay_ket_thuc || reg.NgayKetThuc, slotConfigs);
+      const requestedBuoi = Number(b.so_buoi_can_xep || Math.min(maxPossible || reg.TongSoBuoi, remainingAllowed || reg.TongSoBuoi));
+      if (remainingAllowed <= 0) {
+        warnings.push(`Đơn ${reg.MaDangKy} đã xếp đủ ${existingCount}/${reg.TongSoBuoi} buổi, không thể sinh thêm.`);
+        conflictFields.add('tong_so_buoi');
+      } else if (requestedBuoi > remainingAllowed) {
+        warnings.push(`Đơn ${reg.MaDangKy} chỉ còn thiếu ${remainingAllowed} buổi (đã xếp ${existingCount}/${reg.TongSoBuoi}), không thể sinh thêm ${requestedBuoi} buổi.`);
+        conflictFields.add('tong_so_buoi');
+      }
+
+      const candidateSessions = generateCandidateSessionSlots(
         b.ngay_bat_dau || reg.NgayBatDau,
         b.ngay_ket_thuc || reg.NgayKetThuc,
-        thuLabel,
-        requestedBuoi
+        slotConfigs,
+        Math.max(1, requestedBuoi)
       );
-      if (dates.length === 0) {
-        warnings.push(`Khoảng ngày đã chọn không có ngày ${thuLabel} nào để xếp lịch.`);
+      const slotDesc = slotConfigs.map(s => `${s.thu} (${s.ca === 'CHIEU' ? 'Chiều' : 'Sáng'}: tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc})`).join(', ');
+      if (candidateSessions.length === 0) {
+        warnings.push(`Khoảng ngày đã chọn không có buổi nào thuộc (${slotDesc || thuRaw}) để xếp lịch.`);
         conflictFields.add('ngay_bat_dau');
         conflictFields.add('ngay_ket_thuc');
         conflictFields.add('thu_trong_tuan');
-      } else if (requestedBuoi > dates.length) {
-        warnings.push(`Khoảng ngày đã chọn chỉ có tối đa ${dates.length} buổi ${thuLabel}, không đủ ${requestedBuoi} buổi yêu cầu.`);
+      } else if (requestedBuoi > candidateSessions.length) {
+        warnings.push(`Khoảng ngày đã chọn chỉ có tối đa ${candidateSessions.length} buổi cho các thứ đã chọn, không đủ ${requestedBuoi} buổi yêu cầu.`);
         conflictFields.add('ngay_bat_dau');
         conflictFields.add('ngay_ket_thuc');
         conflictFields.add('tong_so_buoi');
       }
 
       const conflicts = [];
-      for (const d of dates) {
-        const iso = toIsoDate(d);
-        const c = await getRoomConflict(room.MaPhong, iso, tietBD, tietKT);
+      const teacherConflicts = [];
+      const classConflicts = [];
+      for (const s of candidateSessions) {
+        const iso = toIsoDate(s.date);
+        const c = await getRoomConflict(room.MaPhong, iso, s.tiet_bat_dau, s.tiet_ket_thuc);
         if (c) {
           const sameReg = c.MaDangKy === reg.MaDangKy ? ' (đã xếp cho chính đơn này)' : '';
-          conflicts.push(`${formatDateVN(d)} (${c.MaLichPhong}: ${c.TenLop}${sameReg})`);
+          conflicts.push(`${formatDateVN(s.date)} tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc} (${c.MaLichPhong}: ${c.TenLop}${sameReg})`);
+        }
+        const { teacherConflict, classConflict } = await getTeacherAndClassConflict(reg, iso, s.tiet_bat_dau, s.tiet_ket_thuc);
+        if (teacherConflict && teacherConflict.MaPhong !== room.MaPhong) {
+          teacherConflicts.push(`${formatDateVN(s.date)} tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc} (GV ${teacherConflict.TenGV} đang dạy ở ${teacherConflict.MaPhong} - ${teacherConflict.MaLichPhong})`);
+        }
+        if (classConflict && classConflict.MaPhong !== room.MaPhong) {
+          classConflicts.push(`${formatDateVN(s.date)} tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc} (Lớp ${classConflict.TenLop} đang học ở ${classConflict.MaPhong} - ${classConflict.MaLichPhong})`);
         }
       }
       if (conflicts.length > 0) {
         warnings.push(`Trùng lịch phòng ${room.MaPhong} vào: ${conflicts.join(', ')}.`);
+        conflictFields.add('ma_phong_mong_muon');
         conflictFields.add('ngay_bat_dau');
         conflictFields.add('ngay_ket_thuc');
         conflictFields.add('thu_trong_tuan');
-        conflictFields.add('tiet_bat_dau');
-        conflictFields.add('tiet_ket_thuc');
+      }
+      if (teacherConflicts.length > 0) {
+        warnings.push(`Trùng lịch giáo viên ở phòng khác: ${teacherConflicts.join(', ')}.`);
+        conflictFields.add('ngay_bat_dau');
+        conflictFields.add('ngay_ket_thuc');
+        conflictFields.add('thu_trong_tuan');
+      }
+      if (classConflicts.length > 0) {
+        warnings.push(`Trùng lịch lớp học ở phòng khác: ${classConflicts.join(', ')}.`);
+        conflictFields.add('ten_lop');
+        conflictFields.add('ngay_bat_dau');
+        conflictFields.add('ngay_ket_thuc');
+        conflictFields.add('thu_trong_tuan');
       }
       if (warnings.length > 0 && conflictFields.size === 0) {
         conflictFields.add('thu_trong_tuan');
-        conflictFields.add('tiet_bat_dau');
-        conflictFields.add('tiet_ket_thuc');
       }
 
       const valid = warnings.length === 0;
       const message = valid
-        ? `Hợp lệ: Phòng ${room.TenPhong} sẵn sàng, đủ sức chứa (${room.SucChua} >= ${reg.QuanSo}), không trùng tiết cho ${dates.length} buổi.`
+        ? `Hợp lệ: Phòng ${room.TenPhong} sẵn sàng, đủ sức chứa (${room.SucChua} >= ${reg.QuanSo}), không trùng phòng/GV/lớp cho ${candidateSessions.length} buổi (${slotDesc}).`
         : warnings.join(' ');
-      return { valid, message, conflictFields: [...conflictFields], candidateDates: dates.map(formatDateVN) };
+      return { valid, message, conflictFields: [...conflictFields], candidateDates: candidateSessions.map(s => `${formatDateVN(s.date)} (Tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc})`) };
     },
 
     async generateSchedule(b) {
@@ -1195,7 +1632,7 @@ async function createSqlServerStore() {
         .query('SELECT * FROM dbo.BanDangKy WHERE MaDangKy = @ma');
       const reg = regRes.recordset[0];
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
-      await assertEmployeeOwnsSubject(b._actor, reg.MaMonHoc);
+      await assertEmployeeOwnsRoom(b._actor, reg.MaPhongMongMuon || b.ma_phong);
       if (Number(reg.TrangThai) === 2 || Number(reg.TrangThai) === 3) {
         throw new Error(`Không thể xếp lịch cho đơn đang ở trạng thái ${bdkStatusText(reg.TrangThai)}.`);
       }
@@ -1210,68 +1647,112 @@ async function createSqlServerStore() {
       if (!room) throw new Error('Vui lòng chọn phòng.');
       if (Number(room.TrangThai) !== 1) throw new Error(`Phòng ${room.TenPhong} đang bảo trì, không thể xếp lịch.`);
 
-      const tietBD = Number(b.tiet_bat_dau || 1);
-      const tietKT = Number(b.tiet_ket_thuc || 3);
-      if (tietKT < tietBD) throw new Error('Khoảng tiết học không hợp lệ.');
+      const regFallbackShift = Number(reg.TietBatDauMongMuon) >= 7 ? 'CHIEU' : 'SANG';
+      const thuRaw = (reg.DanhSachThu && String(reg.DanhSachThu).trim()) ? String(reg.DanhSachThu).trim() : (INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2');
+      let slotConfigs = [];
+      if (Array.isArray(b.slot_configs) && b.slot_configs.length > 0) {
+        slotConfigs = b.slot_configs.map(sc => ({
+          thu: String(sc.thu || '').trim(),
+          ca: normalizeShiftCode(sc.ca, regFallbackShift),
+          tiet_bat_dau: Number(sc.tiet_bat_dau || 1),
+          tiet_ket_thuc: Number(sc.tiet_ket_thuc || 3)
+        })).filter(sc => Object.prototype.hasOwnProperty.call(WEEKDAY_MAP, sc.thu));
+      } else {
+        const parsedSlots = parseWeekdayShiftSlots(thuRaw, regFallbackShift);
+        const tbd = Number(b.tiet_bat_dau || reg.TietBatDauMongMuon || 1);
+        const tkt = Number(b.tiet_ket_thuc || reg.TietKetThucMongMuon || 3);
+        slotConfigs = parsedSlots.map(sl => ({
+          thu: sl.thu,
+          ca: sl.ca,
+          tiet_bat_dau: tbd,
+          tiet_ket_thuc: tkt
+        }));
+      }
+      if (slotConfigs.length === 0) throw new Error('Vui lòng chọn ít nhất 1 Thứ – Ca để sinh lịch.');
+      for (const sc of slotConfigs) {
+        validateShiftPeriods(sc.tiet_bat_dau, sc.tiet_ket_thuc, sc.ca);
+      }
 
-      const thuLabel = (reg.DanhSachThu && String(reg.DanhSachThu).trim()) ? String(reg.DanhSachThu).trim() : (INT_TO_THU[reg.ThuTrongTuan] || 'Thứ 2');
-      const requestedBuoi = Number(b.so_buoi_can_xep || reg.TongSoBuoi);
-      const dates = generateCandidateDates(
+      const existingCntRes = await pool.request()
+        .input('ma', sql.NVarChar(15), reg.MaDangKy)
+        .query('SELECT COUNT(*) AS cnt FROM dbo.LichPhongThucHanh WHERE MaDangKy = @ma AND TrangThai <> 2');
+      const existingCount = Number(existingCntRes.recordset[0]?.cnt || 0);
+      const remainingAllowed = Math.max(0, Number(reg.TongSoBuoi) - existingCount);
+
+      const maxPossible = countSessionsInRange(b.ngay_bat_dau || reg.NgayBatDau, b.ngay_ket_thuc || reg.NgayKetThuc, slotConfigs);
+      const requestedBuoi = Number(b.so_buoi_can_xep || Math.min(maxPossible || reg.TongSoBuoi, remainingAllowed || reg.TongSoBuoi));
+      if (remainingAllowed <= 0) {
+        const e = new Error(`Đơn ${reg.MaDangKy} đã xếp đủ ${existingCount}/${reg.TongSoBuoi} buổi, không thể sinh thêm.`);
+        e.statusCode = 400; throw e;
+      }
+      if (requestedBuoi > remainingAllowed) {
+        const e = new Error(`Đơn ${reg.MaDangKy} chỉ còn thiếu ${remainingAllowed} buổi (đã xếp ${existingCount}/${reg.TongSoBuoi}), không thể sinh thêm ${requestedBuoi} buổi.`);
+        e.statusCode = 400; throw e;
+      }
+      const candidateSessions = generateCandidateSessionSlots(
         b.ngay_bat_dau || reg.NgayBatDau,
         b.ngay_ket_thuc || reg.NgayKetThuc,
-        thuLabel,
+        slotConfigs,
         requestedBuoi
       );
-      if (dates.length === 0) {
-        const e = new Error(`Khoảng ngày đã chọn không có ngày ${thuLabel} nào để sinh lịch.`);
-        e.statusCode = 400;
-        throw e;
+      if (candidateSessions.length === 0) {
+        const e = new Error('Khoảng ngày đã chọn không có buổi nào khớp Thứ đã chọn để sinh lịch.');
+        e.statusCode = 400; throw e;
       }
-      if (requestedBuoi > dates.length) {
-        const e = new Error(`Khoảng ngày đã chọn chỉ có tối đa ${dates.length} buổi ${thuLabel}, không thể sinh ${requestedBuoi} buổi.`);
-        e.statusCode = 400;
-        throw e;
+      if (requestedBuoi > candidateSessions.length) {
+        const e = new Error(`Khoảng ngày đã chọn chỉ có tối đa ${candidateSessions.length} buổi, không thể sinh ${requestedBuoi} buổi.`);
+        e.statusCode = 400; throw e;
       }
 
-      for (const d of dates) {
-        const c = await getRoomConflict(room.MaPhong, toIsoDate(d), tietBD, tietKT);
-        if (c) throw new Error(`Xung đột lịch vào ngày ${formatDateVN(d)} với ${c.MaLichPhong} (${c.TenLop}).`);
+      for (const s of candidateSessions) {
+        const iso = toIsoDate(s.date);
+        const c = await getRoomConflict(room.MaPhong, iso, s.tiet_bat_dau, s.tiet_ket_thuc);
+        if (c) throw new Error(`Xung đột lịch phòng vào ngày ${formatDateVN(s.date)} tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc} với ${c.MaLichPhong} (${c.TenLop}).`);
+        const { teacherConflict, classConflict } = await getTeacherAndClassConflict(reg, iso, s.tiet_bat_dau, s.tiet_ket_thuc);
+        if (teacherConflict) {
+          const e = new Error(`Xung đột lịch giáo viên ${teacherConflict.TenGV} ngày ${formatDateVN(s.date)} tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc} (đang dạy ở ${teacherConflict.MaPhong} - ${teacherConflict.MaLichPhong}).`);
+          e.statusCode = 409; throw e;
+        }
+        if (classConflict) {
+          const e = new Error(`Xung đột lịch lớp ${classConflict.TenLop} ngày ${formatDateVN(s.date)} tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc} (đang học ở ${classConflict.MaPhong} - ${classConflict.MaLichPhong}).`);
+          e.statusCode = 409; throw e;
+        }
       }
 
-      const nvBySubject = await pool.request()
-        .input('mh', sql.NVarChar(10), reg.MaMonHoc)
-        .query('SELECT TOP 1 MaNhanVien FROM dbo.NhanVien WHERE MaMonHocPhuTrach = @mh ORDER BY MaNhanVien');
-      const maNV = nvBySubject.recordset[0]?.MaNhanVien
+      const nvByRoom = await pool.request()
+        .input('mp', sql.NVarChar(10), room.MaPhong)
+        .query('SELECT TOP 1 MaNhanVien FROM dbo.NhanVien WHERE MaPhongPhuTrach = @mp ORDER BY MaNhanVien');
+      const maNV = nvByRoom.recordset[0]?.MaNhanVien
         || String(b.nhan_vien_phu_trach || 'NV001').split(' - ')[0].trim()
         || 'NV001';
       const createdIds = [];
-      for (const d of dates) {
+      for (const s of candidateSessions) {
         const maLP = await nextId('LichPhongThucHanh', 'MaLichPhong', 'LP', 3);
-        const iso = toIsoDate(d);
+        const iso = toIsoDate(s.date);
         try {
-        await pool.request()
-          .input('lp', sql.NVarChar(20), maLP)
-          .input('ngay', sql.Date, iso)
-          .input('tbd', sql.Int, tietBD)
-          .input('tkt', sql.Int, tietKT)
-          .input('dk', sql.NVarChar(15), reg.MaDangKy)
-          .input('mp', sql.NVarChar(10), room.MaPhong)
-          .input('nv', sql.NVarChar(10), maNV)
-          .query(`
-            INSERT INTO dbo.LichPhongThucHanh (MaLichPhong, Ngay, TietBatDau, TietKetThuc, TrangThai, GhiChu, MaDangKy, MaPhong, MaNhanVien)
-            VALUES (@lp, @ngay, @tbd, @tkt, 0, N'', @dk, @mp, @nv)
-          `);
-      } catch (err) {
-        const msg = err.precedingErrors?.[0]?.message || err.message || '';
-        const e = new Error(msg.includes('Sức chứa') || msg.includes('bảo trì') || msg.includes('Xung đột') ? msg : err.message);
-        e.statusCode = 400;
-        throw e;
+          await pool.request()
+            .input('lp', sql.NVarChar(20), maLP)
+            .input('ngay', sql.Date, iso)
+            .input('tbd', sql.Int, s.tiet_bat_dau)
+            .input('tkt', sql.Int, s.tiet_ket_thuc)
+            .input('dk', sql.NVarChar(15), reg.MaDangKy)
+            .input('mp', sql.NVarChar(10), room.MaPhong)
+            .input('nv', sql.NVarChar(10), maNV)
+            .query(`
+              INSERT INTO dbo.LichPhongThucHanh (MaLichPhong, Ngay, TietBatDau, TietKetThuc, TrangThai, GhiChu, MaDangKy, MaPhong, MaNhanVien)
+              VALUES (@lp, @ngay, @tbd, @tkt, 0, N'', @dk, @mp, @nv)
+            `);
+        } catch (err) {
+          const msg = err.precedingErrors?.[0]?.message || err.message || '';
+          const e = new Error(msg.includes('Sức chứa') || msg.includes('bảo trì') || msg.includes('Xung đột') ? msg : err.message);
+          e.statusCode = 400;
+          throw e;
+        }
+        createdIds.push(maLP);
+        await addAuditLog(maLP, b.nguoi_thuc_hien || 'nv1', 'Xếp lịch', '(Chưa xếp)', `${room.MaPhong} | ${formatDateVN(s.date)} | Tiết ${s.tiet_bat_dau}-${s.tiet_ket_thuc}`);
       }
-      createdIds.push(maLP);
-      await addAuditLog(maLP, b.nguoi_thuc_hien || 'nv1', 'Xếp lịch', '(Chưa xếp)', `${room.MaPhong} | ${formatDateVN(d)} | Tiết ${tietBD}-${tietKT}`);
-    }
-    return createdIds;
-  },
+      return createdIds;
+    },
 
   async confirmDaySessions(b = {}) {
     const iso = toIsoDate(b.ngay);
@@ -1288,13 +1769,13 @@ async function createSqlServerStore() {
 
     async updateLichStatus(id, b) {
       const r = await pool.request().input('id', sql.NVarChar(20), id).query(`
-        SELECT l.*, b.MaMonHoc
-        FROM dbo.LichPhongThucHanh l JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
+        SELECT l.*
+        FROM dbo.LichPhongThucHanh l
         WHERE l.MaLichPhong = @id
       `);
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
-      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
+      await assertEmployeeOwnsRoom(b._actor, existing.MaPhong);
       const newSt = b.trang_thai ? lichStatusInt(b.trang_thai) : Number(existing.TrangThai);
       const newNote = b.ghi_chu !== undefined ? b.ghi_chu : (existing.GhiChu || '');
 
@@ -1311,19 +1792,21 @@ async function createSqlServerStore() {
 
     async rescheduleLich(id, b) {
       const r = await pool.request().input('id', sql.NVarChar(20), id).query(`
-        SELECT l.*, b.MaMonHoc
-        FROM dbo.LichPhongThucHanh l JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
+        SELECT l.*, b.MaGiaoVien, b.MaLop, b.MaLopGhep
+        FROM dbo.LichPhongThucHanh l
+        JOIN dbo.BanDangKy b ON b.MaDangKy = l.MaDangKy
         WHERE l.MaLichPhong = @id
       `);
       const existing = r.recordset[0];
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
-      await assertEmployeeOwnsSubject(b._actor, existing.MaMonHoc);
+      await assertEmployeeOwnsRoom(b._actor, existing.MaPhong);
 
       const newPhong = b.ma_phong || existing.MaPhong;
+      await assertEmployeeOwnsRoom(b._actor, newPhong);
       const newIso = b.ngay ? toIsoDate(b.ngay) : toIsoDate(existing.Ngay);
       const newBD = Number(b.tiet_bat_dau || existing.TietBatDau);
       const newKT = Number(b.tiet_ket_thuc || existing.TietKetThuc);
-      if (newKT < newBD) throw new Error('Tiết kết thúc phải lớn hơn hoặc bằng tiết bắt đầu.');
+      validateShiftPeriods(newBD, newKT);
 
       const conflict = await getRoomConflict(newPhong, newIso, newBD, newKT, id);
       if (conflict) {
@@ -1331,16 +1814,22 @@ async function createSqlServerStore() {
         err.statusCode = 409;
         throw err;
       }
+      const { teacherConflict, classConflict } = await getTeacherAndClassConflict(existing, newIso, newBD, newKT, id);
+      if (teacherConflict) {
+        const err = new Error(`Trùng lịch giáo viên ${teacherConflict.TenGV} (đang dạy ở ${teacherConflict.MaPhong}, ${teacherConflict.MaLichPhong}) vào ${toVNDate(newIso)} tiết ${teacherConflict.TietBatDau}-${teacherConflict.TietKetThuc}.`);
+        err.statusCode = 409;
+        throw err;
+      }
+      if (classConflict) {
+        const err = new Error(`Trùng lịch lớp ${classConflict.TenLop} (đang học ở ${classConflict.MaPhong}, ${classConflict.MaLichPhong}) vào ${toVNDate(newIso)} tiết ${classConflict.TietBatDau}-${classConflict.TietKetThuc}.`);
+        err.statusCode = 409;
+        throw err;
+      }
 
-      const nvBySubject = await pool.request()
-        .input('dk', sql.NVarChar(15), existing.MaDangKy)
-        .query(`
-          SELECT TOP 1 nv.MaNhanVien
-          FROM dbo.BanDangKy b
-          JOIN dbo.NhanVien nv ON nv.MaMonHocPhuTrach = b.MaMonHoc
-          WHERE b.MaDangKy = @dk
-        `);
-      const maNV = nvBySubject.recordset[0]?.MaNhanVien || existing.MaNhanVien;
+      const nvByRoom = await pool.request()
+        .input('mp', sql.NVarChar(10), newPhong)
+        .query('SELECT TOP 1 MaNhanVien FROM dbo.NhanVien WHERE MaPhongPhuTrach = @mp ORDER BY MaNhanVien');
+      const maNV = nvByRoom.recordset[0]?.MaNhanVien || existing.MaNhanVien;
       const newSt = b.trang_thai ? lichStatusInt(b.trang_thai) : Number(existing.TrangThai);
       const newNote = b.ghi_chu !== undefined ? b.ghi_chu : (existing.GhiChu || '');
 
@@ -1460,7 +1949,7 @@ async function createSqlServerStore() {
           .input('GioiTinh', sql.NVarChar(5), b.gioi_tinh || 'Nam')
           .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
           .input('Email', sql.NVarChar(50), b.email || '')
-          .input('MaMonHocPhuTrach', sql.NVarChar(10), b.ma_mon_hoc_phu_trach || null)
+          .input('MaPhongPhuTrach', sql.NVarChar(10), b.ma_phong_phu_trach || null)
           .execute('dbo.sp_QuanLyNhanVien');
       } catch (err) {
         const e = new Error(err.precedingErrors?.[0]?.message || err.message);
@@ -1477,7 +1966,7 @@ async function createSqlServerStore() {
           .input('GioiTinh', sql.NVarChar(5), b.gioi_tinh || 'Nam')
           .input('SoDienThoai', sql.NVarChar(15), b.so_dien_thoai || '')
           .input('Email', sql.NVarChar(50), b.email || '')
-          .input('MaMonHocPhuTrach', sql.NVarChar(10), b.ma_mon_hoc_phu_trach || null)
+          .input('MaPhongPhuTrach', sql.NVarChar(10), b.ma_phong_phu_trach || null)
           .execute('dbo.sp_QuanLyNhanVien');
       } catch (err) {
         const e = new Error(err.precedingErrors?.[0]?.message || err.message);

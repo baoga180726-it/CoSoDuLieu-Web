@@ -55,7 +55,7 @@ function ensureDb() {
       gioi_tinh TEXT NOT NULL,
       so_dien_thoai TEXT NOT NULL,
       email TEXT NOT NULL,
-      ma_mon_hoc_phu_trach TEXT NOT NULL DEFAULT ''
+      ma_phong_phu_trach TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS tai_khoan (
@@ -89,7 +89,8 @@ function ensureDb() {
       ly_do_tu_choi TEXT NOT NULL DEFAULT '',
       trang_thai_xu_ly TEXT NOT NULL DEFAULT 'MOI',
       truong_loi TEXT NOT NULL DEFAULT '',
-      noi_dung_yeu_cau_sua TEXT NOT NULL DEFAULT ''
+      noi_dung_yeu_cau_sua TEXT NOT NULL DEFAULT '',
+      ma_phong_mong_muon TEXT NOT NULL DEFAULT 'PH01'
     );
 
     CREATE TABLE IF NOT EXISTS lich_phong_thuc_hanh (
@@ -147,9 +148,12 @@ function ensureDb() {
   if (!bdkCols.includes('noi_dung_yeu_cau_sua')) {
     db.exec("ALTER TABLE ban_dang_ky ADD COLUMN noi_dung_yeu_cau_sua TEXT NOT NULL DEFAULT ''");
   }
+  if (!bdkCols.includes('ma_phong_mong_muon')) {
+    db.exec("ALTER TABLE ban_dang_ky ADD COLUMN ma_phong_mong_muon TEXT NOT NULL DEFAULT 'PH01'");
+  }
   const nvCols = db.prepare('PRAGMA table_info(nhan_vien)').all().map(c => c.name);
-  if (!nvCols.includes('ma_mon_hoc_phu_trach')) {
-    db.exec("ALTER TABLE nhan_vien ADD COLUMN ma_mon_hoc_phu_trach TEXT NOT NULL DEFAULT ''");
+  if (!nvCols.includes('ma_phong_phu_trach')) {
+    db.exec("ALTER TABLE nhan_vien ADD COLUMN ma_phong_phu_trach TEXT NOT NULL DEFAULT ''");
   }
 
   const count = db.prepare('SELECT COUNT(*) AS c FROM tai_khoan').get().c;
@@ -190,11 +194,12 @@ function seedDatabase(db) {
 
     const insLop = db.prepare('INSERT INTO lop_hoc (ma_lop, ten_lop, quan_so, lop_truong, so_dien_thoai) VALUES (?, ?, ?, ?, ?)');
     [
-      ['L001', 'CNTT-K40A', 38, 'Trần Văn Bình', '0912340001'],
-      ['L002', 'CNTT-K40B', 36, 'Lê Thị Chi', '0912340002'],
-      ['L003', 'ATTT-K40', 32, 'Phạm Minh Đức', '0912340003'],
-      ['L004', 'HTTT-K41', 42, 'Nguyễn Hải Đăng', '0912340004'],
-      ['L005', 'KTPM-K41', 45, 'Hoàng Anh Tuấn', '0912340005']
+      ['L001', 'CNTT1', 24, 'Trần Văn Bình', '0912340001'],
+      ['L002', 'CNTT2', 24, 'Lê Thị Chi', '0912340002'],
+      ['L003', 'TTNT', 15, 'Phạm Minh Đức', '0912340003'],
+      ['L004', 'TBBKNL', 10, 'Nguyễn Hải Đăng', '0912340004'],
+      ['L005', 'BDATTT', 8, 'Hoàng Anh Tuấn', '0912340005'],
+      ['L006', 'TKCTTL', 8, 'Vũ Minh Khôi', '0912340006']
     ].forEach(r => insLop.run(...r));
 
     const insPhong = db.prepare('INSERT INTO phong_thuc_hanh (ma_phong, ten_phong, vi_tri, suc_chua, trang_thai) VALUES (?, ?, ?, ?, ?)');
@@ -204,7 +209,8 @@ function seedDatabase(db) {
       ['PH03', 'Phòng máy P.401', 'Tòa A2 - Tầng 4', 50, 'Sẵn sàng (1)'],
       ['PH04', 'Phòng máy P.402', 'Tòa A2 - Tầng 4', 35, 'Bảo trì (0)'],
       ['PH05', 'Phòng Lab Mạng', 'Tòa H3 - Tầng 5', 40, 'Sẵn sàng (1)'],
-      ['PH06', 'Phòng Lab AI', 'Tòa H1 - Tầng 2', 48, 'Sẵn sàng (1)']
+      ['PH06', 'Phòng Lab AI', 'Tòa H1 - Tầng 2', 48, 'Sẵn sàng (1)'],
+      ['PH07', 'Phòng máy P.205', 'Tòa H1 - Tầng 2', 25, 'Sẵn sàng (1)']
     ].forEach(r => insPhong.run(...r));
 
     // 15 Giáo viên (GV001 - GV015)
@@ -228,23 +234,17 @@ function seedDatabase(db) {
     const insGV = db.prepare('INSERT INTO giao_vien (ma_giao_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_bo_mon) VALUES (?, ?, ?, ?, ?, ?, ?)');
     giaoVienRows.forEach(r => insGV.run(...r));
 
-    // 13 Nhân viên (NV001 - NV013), mỗi nhân viên phụ trách 1 môn học (MH01 - MH13)
+    // 7 Nhân viên (NV001 - NV007), mỗi nhân viên phụ trách 1 phòng học (PH01 - PH07)
     const nhanVienRows = [
-      ['NV001', 'Nguyễn Văn An', '03/12/1985', 'Nam', '0912345001', 'nv1@mta.edu.vn', 'MH01'],
-      ['NV002', 'Lê Thị Bình', '21/07/1992', 'Nữ', '0912345002', 'nv2@mta.edu.vn', 'MH07'],
-      ['NV003', 'Hoàng Mạnh Cường', '15/09/1990', 'Nam', '0912345003', 'nv3@mta.edu.vn', 'MH03'],
-      ['NV004', 'Trần Thùy Dung', '09/11/1994', 'Nữ', '0912345004', 'nv4@mta.edu.vn', 'MH11'],
-      ['NV005', 'Phạm Đức Duy', '18/02/1989', 'Nam', '0912345005', 'nv5@mta.edu.vn', 'MH02'],
-      ['NV006', 'Võ Minh Hải', '12/06/1991', 'Nam', '0912345006', 'nv6@mta.edu.vn', 'MH04'],
-      ['NV007', 'Bùi Thu Hiền', '25/04/1995', 'Nữ', '0912345007', 'nv7@mta.edu.vn', 'MH09'],
-      ['NV008', 'Đinh Quang Khải', '06/10/1988', 'Nam', '0912345008', 'nv8@mta.edu.vn', 'MH05'],
-      ['NV009', 'Mai Phương Linh', '14/01/1996', 'Nữ', '0912345009', 'nv9@mta.edu.vn', 'MH12'],
-      ['NV010', 'Nguyễn Thành Long', '29/08/1993', 'Nam', '0912345010', 'nv10@mta.edu.vn', 'MH06'],
-      ['NV011', 'Đỗ Minh Quân', '14/05/1991', 'Nam', '0912345011', 'nv11@mta.edu.vn', 'MH08'],
-      ['NV012', 'Trương Thu Trang', '08/03/1995', 'Nữ', '0912345012', 'nv12@mta.edu.vn', 'MH10'],
-      ['NV013', 'Phan Quang Vinh', '22/11/1992', 'Nam', '0912345013', 'nv13@mta.edu.vn', 'MH13']
+      ['NV001', 'Nguyễn Văn An', '03/12/1985', 'Nam', '0912345001', 'nv1@mta.edu.vn', 'PH01'],
+      ['NV002', 'Lê Thị Bình', '21/07/1992', 'Nữ', '0912345002', 'nv2@mta.edu.vn', 'PH02'],
+      ['NV003', 'Hoàng Mạnh Cường', '15/09/1990', 'Nam', '0912345003', 'nv3@mta.edu.vn', 'PH03'],
+      ['NV004', 'Trần Thùy Dung', '09/11/1994', 'Nữ', '0912345004', 'nv4@mta.edu.vn', 'PH04'],
+      ['NV005', 'Phạm Đức Duy', '18/02/1989', 'Nam', '0912345005', 'nv5@mta.edu.vn', 'PH05'],
+      ['NV006', 'Võ Minh Hải', '12/06/1991', 'Nam', '0912345006', 'nv6@mta.edu.vn', 'PH06'],
+      ['NV007', 'Bùi Thu Hiền', '25/04/1995', 'Nữ', '0912345007', 'nv7@mta.edu.vn', 'PH07']
     ];
-    const insNV = db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_mon_hoc_phu_trach) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const insNV = db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_phong_phu_trach) VALUES (?, ?, ?, ?, ?, ?, ?)');
     nhanVienRows.forEach(r => insNV.run(...r));
 
     // Tài khoản: admin (123), gv1..gv15 (pass gv1..gv15), nv1..nv10 (pass nv1..nv10)

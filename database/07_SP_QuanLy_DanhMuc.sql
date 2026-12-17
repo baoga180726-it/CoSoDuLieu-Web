@@ -5,17 +5,6 @@ GO
 SET QUOTED_IDENTIFIER ON;
 GO
 
-/* ============================================================================
-   7 STORED PROCEDURE QUẢN LÝ DANH MỤC & TÀI KHOẢN (CRUD - ADMIN)
-   1. sp_QuanLyPhongThucHanh : Thêm / Sửa / Xóa phòng thực hành
-   2. sp_QuanLyGiaoVien      : Thêm / Sửa / Xóa giáo viên
-   3. sp_QuanLyNhanVien      : Thêm / Sửa / Xóa nhân viên
-   4. sp_QuanLyTaiKhoan      : Thêm / Sửa / Khóa-Mở khóa / Xóa tài khoản
-   5. sp_QuanLyMonHoc        : Thêm / Sửa / Xóa môn học
-   6. sp_QuanLyBoMon         : Thêm / Sửa / Xóa bộ môn
-   7. sp_QuanLyLopHoc        : Thêm / Sửa / Xóa lớp học
-   ============================================================================ */
-
 -- 1. QUẢN LÝ PHÒNG THỰC HÀNH
 CREATE OR ALTER PROCEDURE dbo.sp_QuanLyPhongThucHanh
     @Action     NVARCHAR(20),            -- INSERT | UPDATE | DELETE
@@ -142,20 +131,20 @@ BEGIN
 END;
 GO
 
--- 3. QUẢN LÝ NHÂN VIÊN
+-- 3. QUẢN LÝ NHÂN VIÊN (mỗi nhân viên phụ trách 1 phòng học)
 CREATE OR ALTER PROCEDURE dbo.sp_QuanLyNhanVien
-    @Action           NVARCHAR(20),           -- INSERT | UPDATE | DELETE
-    @MaNhanVien       NVARCHAR(10),
-    @HoTen            NVARCHAR(50) = NULL,
-    @NgaySinh         DATE         = NULL,
-    @GioiTinh         NVARCHAR(5)  = N'Nam',
-    @SoDienThoai      NVARCHAR(15) = NULL,
-    @Email            NVARCHAR(50) = NULL,
-    @MaMonHocPhuTrach NVARCHAR(10) = NULL
+    @Action          NVARCHAR(20),           -- INSERT | UPDATE | DELETE
+    @MaNhanVien      NVARCHAR(10),
+    @HoTen           NVARCHAR(50) = NULL,
+    @NgaySinh        DATE         = NULL,
+    @GioiTinh        NVARCHAR(5)  = N'Nam',
+    @SoDienThoai     NVARCHAR(15) = NULL,
+    @Email           NVARCHAR(50) = NULL,
+    @MaPhongPhuTrach NVARCHAR(10) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @MH NVARCHAR(10) = NULLIF(LTRIM(RTRIM(ISNULL(@MaMonHocPhuTrach, N''))), N'');
+    DECLARE @MP NVARCHAR(10) = NULLIF(LTRIM(RTRIM(ISNULL(@MaPhongPhuTrach, N''))), N'');
 
     IF @Action = N'INSERT'
     BEGIN
@@ -167,12 +156,12 @@ BEGIN
         BEGIN
             RAISERROR(N'Số điện thoại phải gồm đúng 10 chữ số (0-9)!', 16, 1); RETURN;
         END
-        IF @MH IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaMonHocPhuTrach = @MH)
+        IF @MP IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaPhongPhuTrach = @MP)
         BEGIN
-            RAISERROR(N'Môn học này đã có nhân viên khác phụ trách! Mỗi môn học chỉ do 1 nhân viên phụ trách.', 16, 1); RETURN;
+            RAISERROR(N'Phòng học này đã có nhân viên khác phụ trách! Mỗi phòng học chỉ do 1 nhân viên phụ trách.', 16, 1); RETURN;
         END
-        INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email, MaMonHocPhuTrach)
-        VALUES (@MaNhanVien, @HoTen, @NgaySinh, ISNULL(@GioiTinh, N'Nam'), LTRIM(RTRIM(@SoDienThoai)), ISNULL(@Email, N''), @MH);
+        INSERT INTO dbo.NhanVien (MaNhanVien, HoTen, NgaySinh, GioiTinh, SoDienThoai, Email, MaPhongPhuTrach)
+        VALUES (@MaNhanVien, @HoTen, @NgaySinh, ISNULL(@GioiTinh, N'Nam'), LTRIM(RTRIM(@SoDienThoai)), ISNULL(@Email, N''), @MP);
     END
     ELSE IF @Action = N'UPDATE'
     BEGIN
@@ -184,17 +173,17 @@ BEGIN
         BEGIN
             RAISERROR(N'Số điện thoại phải gồm đúng 10 chữ số (0-9)!', 16, 1); RETURN;
         END
-        IF @MH IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaMonHocPhuTrach = @MH AND MaNhanVien <> @MaNhanVien)
+        IF @MP IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.NhanVien WHERE MaPhongPhuTrach = @MP AND MaNhanVien <> @MaNhanVien)
         BEGIN
-            RAISERROR(N'Môn học này đã có nhân viên khác phụ trách! Mỗi môn học chỉ do 1 nhân viên phụ trách.', 16, 1); RETURN;
+            RAISERROR(N'Phòng học này đã có nhân viên khác phụ trách! Mỗi phòng học chỉ do 1 nhân viên phụ trách.', 16, 1); RETURN;
         END
         UPDATE dbo.NhanVien
-        SET HoTen            = @HoTen,
-            NgaySinh         = @NgaySinh,
-            GioiTinh         = ISNULL(@GioiTinh, N'Nam'),
-            SoDienThoai      = LTRIM(RTRIM(@SoDienThoai)),
-            Email            = ISNULL(@Email, N''),
-            MaMonHocPhuTrach = @MH
+        SET HoTen           = @HoTen,
+            NgaySinh        = @NgaySinh,
+            GioiTinh        = ISNULL(@GioiTinh, N'Nam'),
+            SoDienThoai     = LTRIM(RTRIM(@SoDienThoai)),
+            Email           = ISNULL(@Email, N''),
+            MaPhongPhuTrach = @MP
         WHERE MaNhanVien = @MaNhanVien;
     END
     ELSE IF @Action = N'DELETE'

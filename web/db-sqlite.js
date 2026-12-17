@@ -154,21 +154,21 @@ function createSqliteStore() {
       e.statusCode = 403; throw e;
     }
     return db.prepare(`
-      SELECT n.ma_nhan_vien, n.ho_ten, n.ma_mon_hoc_phu_trach, COALESCE(m.ten_mon_hoc, '') AS ten_mon_hoc_phu_trach
-      FROM nhan_vien n LEFT JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
+      SELECT n.ma_nhan_vien, n.ho_ten, n.ma_phong_phu_trach, COALESCE(p.ten_phong, '') AS ten_phong_phu_trach
+      FROM nhan_vien n LEFT JOIN phong_thuc_hanh p ON n.ma_phong_phu_trach = p.ma_phong
       WHERE n.ma_nhan_vien = ?
     `).get(maNV) || null;
   }
 
-  function assertEmployeeOwnsSubject(actor, targetTenMonHoc) {
+  function assertEmployeeOwnsRoom(actor, targetMaPhong) {
     const emp = resolveEmployeeActor(actor);
     if (!emp) return;
-    if (!emp.ten_mon_hoc_phu_trach) {
-      const e = new Error(`Nhân viên ${emp.ma_nhan_vien} (${emp.ho_ten}) chưa được phân công phụ trách môn học nào nên không thể thao tác.`);
+    if (!emp.ma_phong_phu_trach) {
+      const e = new Error(`Nhân viên ${emp.ma_nhan_vien} (${emp.ho_ten}) chưa được phân công phụ trách phòng học nào nên không thể thao tác.`);
       e.statusCode = 403; throw e;
     }
-    if (emp.ten_mon_hoc_phu_trach !== targetTenMonHoc) {
-      const e = new Error(`Bạn phụ trách môn "${emp.ten_mon_hoc_phu_trach}" (${emp.ma_mon_hoc_phu_trach}), không có quyền thao tác trên bản đăng ký / lịch thuộc môn "${targetTenMonHoc}"!`);
+    if (!targetMaPhong || emp.ma_phong_phu_trach !== targetMaPhong) {
+      const e = new Error(`Bạn phụ trách phòng "${emp.ma_phong_phu_trach} - ${emp.ten_phong_phu_trach}", không có quyền thao tác trên bản đăng ký / lịch của phòng "${targetMaPhong || 'N/A'}"!`);
       e.statusCode = 403; throw e;
     }
   }
@@ -263,8 +263,8 @@ function createSqliteStore() {
         ORDER BY g.ma_giao_vien
       `).all(),
       nhanVien: db.prepare(`
-        SELECT n.*, COALESCE(m.ten_mon_hoc, '') AS ten_mon_hoc_phu_trach
-        FROM nhan_vien n LEFT JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
+        SELECT n.*, COALESCE(p.ten_phong, '') AS ten_phong_phu_trach
+        FROM nhan_vien n LEFT JOIN phong_thuc_hanh p ON n.ma_phong_phu_trach = p.ma_phong
         ORDER BY n.ma_nhan_vien
       `).all(),
       taiKhoan: db.prepare('SELECT ma_tai_khoan, ten_dang_nhap, vai_tro, ma_nhan_vien, ma_giao_vien, ngay_tao, trang_thai FROM tai_khoan ORDER BY ma_tai_khoan').all(),
@@ -291,8 +291,8 @@ function createSqliteStore() {
       if (gv) { hoTen = gv.ho_ten; profile = gv; }
     } else if (tk.vai_tro === 'NhanVien' && tk.ma_nhan_vien) {
       const nv = db.prepare(`
-        SELECT n.*, COALESCE(m.ten_mon_hoc, '') AS ten_mon_hoc_phu_trach
-        FROM nhan_vien n LEFT JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
+        SELECT n.*, COALESCE(p.ten_phong, '') AS ten_phong_phu_trach
+        FROM nhan_vien n LEFT JOIN phong_thuc_hanh p ON n.ma_phong_phu_trach = p.ma_phong
         WHERE n.ma_nhan_vien = ?
       `).get(tk.ma_nhan_vien);
       if (nv) { hoTen = nv.ho_ten; profile = nv; }
@@ -364,16 +364,47 @@ function createSqliteStore() {
       return tk ? buildSessionFromAccount(tk) : null;
     },
 
-    async getAvailableRooms({ ngay, tietBD, tietKT, sucChua, trangThai }) {
-      const ngayVN = toVNDate(ngay);
+    async getAvailableRooms({ ngay, tuNgay, denNgay, thu, tietBD, tietKT, sucChua, trangThai }) {
+      const startStr = tuNgay || ngay;
+      const endStr = denNgay || tuNgay || ngay;
+      const checkDates = startStr ? generateCandidateDates(startStr, endStr, thu || '', 120) : [];
       const rooms = db.prepare('SELECT * FROM phong_thuc_hanh ORDER BY ma_phong').all();
       return rooms.filter(r => {
         if (Number(r.suc_chua) < sucChua) return false;
         if (trangThai && trangThai !== 'Tất cả' && r.trang_thai !== trangThai) return false;
         if (!r.trang_thai.startsWith('Sẵn sàng')) return false;
-        if (ngayVN && getRoomConflict(r.ma_phong, ngayVN, tietBD, tietKT)) return false;
+        for (const d of checkDates) {
+          if (getRoomConflict(r.ma_phong, d, tietBD, tietKT)) return false;
+        }
         return true;
       });
+    },
+
+    async getRoomPeriodAvailability({ tuNgay, denNgay, thu, ca, sucChua = 0, trangThai = '', maPhong = '' }) {
+      const checkDates = generateCandidateDates(tuNgay, denNgay || tuNgay, thu || '', 120);
+      if (checkDates.length === 0) {
+        const e = new Error('Không có ngày nào khớp Thứ đã chọn trong khoảng ngày này.');
+        e.statusCode = 400; throw e;
+      }
+      const caParts = String(ca || 'SANG').toUpperCase().split(/[,;|]+/).map(s => s.trim()).filter(Boolean);
+      const periods = [];
+      if (caParts.includes('SANG') || caParts.length === 0) for (let p = 1; p <= 6; p++) periods.push(p);
+      if (caParts.includes('CHIEU')) for (let p = 7; p <= 12; p++) periods.push(p);
+      const dateSet = new Set(checkDates);
+      const allSessions = db.prepare("SELECT * FROM lich_phong_thuc_hanh WHERE trang_thai NOT LIKE 'Hủy%'").all()
+        .filter(s => dateSet.has(s.ngay));
+      const allRooms = db.prepare('SELECT * FROM phong_thuc_hanh ORDER BY ma_phong').all();
+      const rooms = allRooms
+        .filter(r => (!maPhong || r.ma_phong === maPhong) && Number(r.suc_chua) >= Number(sucChua || 0) && (!trangThai || trangThai === 'Tất cả' || r.trang_thai === trangThai))
+        .map(r => {
+          const rs = allSessions.filter(s => s.ma_phong === r.ma_phong);
+          const slots = periods.map(tiet => {
+            const hits = rs.filter(s => Number(s.tiet_bat_dau) <= tiet && Number(s.tiet_ket_thuc) >= tiet);
+            return { tiet, busy: hits.length > 0, details: hits.map(h => `${h.ngay}: ${h.ten_lop} (${h.ten_mon_hoc})`) };
+          });
+          return { ma_phong: r.ma_phong, ten_phong: r.ten_phong, vi_tri: r.vi_tri || '', suc_chua: r.suc_chua, trang_thai: r.trang_thai, slots };
+        });
+      return { dates: checkDates, periods, rooms };
     },
 
     async createPhong(b) {
@@ -423,7 +454,7 @@ function createSqliteStore() {
     async suggestRoomsForRegistration({ maDangKy, ngay, _actor }) {
       const reg = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(maDangKy);
       if (!reg) throw new Error('Không tìm thấy bản đăng ký.');
-      assertEmployeeOwnsSubject(_actor, reg.ten_mon_hoc);
+      assertEmployeeOwnsRoom(_actor, reg.ma_phong_mong_muon);
       const ngayVN = toVNDate(ngay || reg.ngay_bat_dau);
       const m = /(\d+)\s*-\s*(\d+)/.exec(reg.tiet_mong_muon || '1 - 3');
       const tietBD = m ? Number(m[1]) : 1;
@@ -536,7 +567,7 @@ function createSqliteStore() {
     async requestRevisionBanDangKy(id, b = {}) {
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
-      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
+      assertEmployeeOwnsRoom(b._actor, existing.ma_phong_mong_muon || existing.ma_phong);
       if (!existing.trang_thai.startsWith('Chờ duyệt')) {
         const e = new Error('Chỉ được gửi yêu cầu sửa đổi cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -552,7 +583,7 @@ function createSqliteStore() {
     async requestRejectBanDangKy(id, b = {}) {
       const existing = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy bản đăng ký.');
-      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
+      assertEmployeeOwnsRoom(b._actor, existing.ma_phong_mong_muon || existing.ma_phong);
       if (!existing.trang_thai.startsWith('Chờ duyệt')) {
         const e = new Error('Chỉ được gửi yêu cầu từ chối cho đơn đang Chờ duyệt.');
         e.statusCode = 400;
@@ -572,7 +603,7 @@ function createSqliteStore() {
     async checkScheduleConflicts(b) {
       const reg = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(b.ma_dang_ky);
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
-      assertEmployeeOwnsSubject(b._actor, reg.ten_mon_hoc);
+      assertEmployeeOwnsRoom(b._actor, reg.ma_phong_mong_muon || b.ma_phong);
       const room = db.prepare('SELECT * FROM phong_thuc_hanh WHERE ma_phong = ?').get(b.ma_phong);
       if (!room) throw new Error('Không tìm thấy phòng thực hành.');
       const warnings = [];
@@ -637,7 +668,7 @@ function createSqliteStore() {
     async generateSchedule(b) {
       const reg = db.prepare('SELECT * FROM ban_dang_ky WHERE ma_dang_ky = ?').get(b.ma_dang_ky);
       if (!reg) throw new Error('Vui lòng chọn bản đăng ký.');
-      assertEmployeeOwnsSubject(b._actor, reg.ten_mon_hoc);
+      assertEmployeeOwnsRoom(b._actor, reg.ma_phong_mong_muon || b.ma_phong);
       if (reg.trang_thai.startsWith('Từ chối') || reg.trang_thai.startsWith('Đã hủy')) {
         throw new Error(`Không thể xếp lịch cho đơn đang ở trạng thái ${reg.trang_thai}.`);
       }
@@ -676,11 +707,8 @@ function createSqliteStore() {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Chưa diễn ra (0)', '')
       `);
       const nvRow = db.prepare(`
-        SELECT n.ma_nhan_vien, n.ho_ten
-        FROM nhan_vien n JOIN mon_hoc m ON n.ma_mon_hoc_phu_trach = m.ma_mon_hoc
-        WHERE m.ten_mon_hoc = ?
-        ORDER BY n.ma_nhan_vien LIMIT 1
-      `).get(reg.ten_mon_hoc);
+        SELECT ma_nhan_vien, ho_ten FROM nhan_vien WHERE ma_phong_phu_trach = ? ORDER BY ma_nhan_vien LIMIT 1
+      `).get(room.ma_phong);
       const assignedStaff = nvRow ? `${nvRow.ma_nhan_vien} - ${nvRow.ho_ten}` : (b.nhan_vien_phu_trach || 'NV001 - Nguyễn Văn An');
       const createdIds = [];
       db.exec('BEGIN');
@@ -701,7 +729,7 @@ function createSqliteStore() {
     async updateLichStatus(id, b) {
       const existing = db.prepare('SELECT * FROM lich_phong_thuc_hanh WHERE ma_lich_phong = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
-      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
+      assertEmployeeOwnsRoom(b._actor, existing.ma_phong_mong_muon || existing.ma_phong);
       const newStatus = b.trang_thai || existing.trang_thai;
       const newNote = b.ghi_chu !== undefined ? b.ghi_chu : existing.ghi_chu;
       db.prepare('UPDATE lich_phong_thuc_hanh SET trang_thai = ?, ghi_chu = ? WHERE ma_lich_phong = ?').run(newStatus, newNote, id);
@@ -710,7 +738,7 @@ function createSqliteStore() {
     async rescheduleLich(id, b) {
       const existing = db.prepare('SELECT * FROM lich_phong_thuc_hanh WHERE ma_lich_phong = ?').get(id);
       if (!existing) throw new Error('Không tìm thấy lịch phòng.');
-      assertEmployeeOwnsSubject(b._actor, existing.ten_mon_hoc);
+      assertEmployeeOwnsRoom(b._actor, existing.ma_phong_mong_muon || existing.ma_phong);
       const newPhong = b.ma_phong || existing.ma_phong;
       const newNgay = toVNDate(b.ngay || existing.ngay);
       const newBD = Number(b.tiet_bat_dau || existing.tiet_bat_dau);
@@ -773,23 +801,23 @@ function createSqliteStore() {
     async createNhanVien(b) {
       const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại nhân viên');
       const ma = (b.ma_nhan_vien || '').trim() || nextId('nhan_vien', 'ma_nhan_vien', 'NV', 3);
-      const mh = String(b.ma_mon_hoc_phu_trach || '').trim();
-      if (mh && db.prepare('SELECT 1 FROM nhan_vien WHERE ma_mon_hoc_phu_trach = ?').get(mh)) {
-        const e = new Error('Môn học này đã có nhân viên khác phụ trách! Mỗi môn học chỉ do 1 nhân viên phụ trách.');
+      const mp = String(b.ma_phong_phu_trach || '').trim();
+      if (mp && db.prepare('SELECT 1 FROM nhan_vien WHERE ma_phong_phu_trach = ?').get(mp)) {
+        const e = new Error('Phòng học này đã có nhân viên khác phụ trách! Mỗi phòng học chỉ do 1 nhân viên phụ trách.');
         e.statusCode = 400; throw e;
       }
-      db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_mon_hoc_phu_trach) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(ma, b.ho_ten.trim(), toVNDate(b.ngay_sinh), b.gioi_tinh || 'Nam', phone, b.email || '', mh);
+      db.prepare('INSERT INTO nhan_vien (ma_nhan_vien, ho_ten, ngay_sinh, gioi_tinh, so_dien_thoai, email, ma_phong_phu_trach) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(ma, b.ho_ten.trim(), toVNDate(b.ngay_sinh), b.gioi_tinh || 'Nam', phone, b.email || '', mp);
     },
     async updateNhanVien(id, b) {
       const phone = assertValidPhone10(b.so_dien_thoai, 'Số điện thoại nhân viên');
-      const mh = String(b.ma_mon_hoc_phu_trach || '').trim();
-      if (mh && db.prepare('SELECT 1 FROM nhan_vien WHERE ma_mon_hoc_phu_trach = ? AND ma_nhan_vien <> ?').get(mh, id)) {
-        const e = new Error('Môn học này đã có nhân viên khác phụ trách! Mỗi môn học chỉ do 1 nhân viên phụ trách.');
+      const mp = String(b.ma_phong_phu_trach || '').trim();
+      if (mp && db.prepare('SELECT 1 FROM nhan_vien WHERE ma_phong_phu_trach = ? AND ma_nhan_vien <> ?').get(mp, id)) {
+        const e = new Error('Phòng học này đã có nhân viên khác phụ trách! Mỗi phòng học chỉ do 1 nhân viên phụ trách.');
         e.statusCode = 400; throw e;
       }
-      db.prepare('UPDATE nhan_vien SET ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, so_dien_thoai = ?, email = ?, ma_mon_hoc_phu_trach = ? WHERE ma_nhan_vien = ?')
-        .run(b.ho_ten, toVNDate(b.ngay_sinh), b.gioi_tinh, phone, b.email, mh, id);
+      db.prepare('UPDATE nhan_vien SET ho_ten = ?, ngay_sinh = ?, gioi_tinh = ?, so_dien_thoai = ?, email = ?, ma_phong_phu_trach = ? WHERE ma_nhan_vien = ?')
+        .run(b.ho_ten, toVNDate(b.ngay_sinh), b.gioi_tinh, phone, b.email, mp, id);
     },
     async deleteNhanVien(id) { db.prepare('DELETE FROM nhan_vien WHERE ma_nhan_vien = ?').run(id); },
     async createNhanVienAccount(id) {

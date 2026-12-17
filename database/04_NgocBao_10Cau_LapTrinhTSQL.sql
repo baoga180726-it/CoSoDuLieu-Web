@@ -30,16 +30,17 @@ BEGIN
         ROLLBACK TRANSACTION; RETURN;
     END
 
-    -- 2. Kiểm tra sức chứa phòng < quân số lớp
+    -- 2. Kiểm tra sức chứa phòng < tổng quân số lớp (bao gồm lớp ghép nếu có)
     IF EXISTS (
         SELECT 1 FROM inserted i
         INNER JOIN dbo.PhongThucHanh p ON i.MaPhong = p.MaPhong
         INNER JOIN dbo.BanDangKy dk ON i.MaDangKy = dk.MaDangKy
         INNER JOIN dbo.LopHoc lh ON dk.MaLop = lh.MaLop
-        WHERE lh.QuanSo > p.SucChua AND i.TrangThai <> 2
+        LEFT JOIN dbo.LopHoc lh2 ON dk.MaLopGhep = lh2.MaLop
+        WHERE (lh.QuanSo + ISNULL(lh2.QuanSo, 0)) > p.SucChua AND i.TrangThai <> 2
     )
     BEGIN
-        RAISERROR(N'Sức chứa phòng không đủ cho quân số lớp!', 16, 1);
+        RAISERROR(N'Sức chứa phòng không đủ cho tổng quân số lớp!', 16, 1);
         ROLLBACK TRANSACTION; RETURN;
     END
 
@@ -198,13 +199,14 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SELECT p.MaPhong, p.TenPhong, p.ViTri, p.SucChua,
-           (p.SucChua - lh.QuanSo) AS SoChoDu
+           (p.SucChua - (lh.QuanSo + ISNULL(lh2.QuanSo, 0))) AS SoChoDu
     FROM dbo.BanDangKy dk
     INNER JOIN dbo.LopHoc lh ON dk.MaLop = lh.MaLop
+    LEFT JOIN dbo.LopHoc lh2 ON dk.MaLopGhep = lh2.MaLop
     CROSS JOIN dbo.PhongThucHanh p
     WHERE dk.MaDangKy = @MaDangKy
       AND p.TrangThai = 1
-      AND p.SucChua >= lh.QuanSo
+      AND p.SucChua >= (lh.QuanSo + ISNULL(lh2.QuanSo, 0))
       AND NOT EXISTS (
           SELECT 1 FROM dbo.LichPhongThucHanh l
           WHERE l.MaPhong = p.MaPhong
